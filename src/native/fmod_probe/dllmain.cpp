@@ -803,14 +803,15 @@ static std::atomic<unsigned> g_starveCalls{0};   // 整次 pull 全程没读到�
 static std::atomic<unsigned> g_starveSamples{0}; // 单个采样点没读到数据(局部欠载，got仍可能是1)
 static std::atomic<unsigned> g_pullCalls{0};
 static Footsteps g_steps; // protected by g_ringLock
-static HANDLE g_movementEvents[3]{};
+static HANDLE g_movementEvents[5]{};
 static float g_movementGain = 0.0f;
 
 static void poll_movement(Footsteps& steps) {
-    constexpr StepSurface types[] = {StepSurface::takeoff, StepSurface::stomp, StepSurface::landing};
-    for (unsigned i = 0; i < 3; ++i) {
-        if (g_movementEvents[i] && WaitForSingleObject(g_movementEvents[i], 0) == WAIT_OBJECT_0)
-            steps.submit(types[i], g_movementGain);
+    constexpr StepSurface types[] = {StepSurface::takeoff, StepSurface::stomp, StepSurface::landing, StepSurface::wall};
+    for (unsigned i = 0; i < 5; ++i) {
+        if (!g_movementEvents[i] || WaitForSingleObject(g_movementEvents[i], 0) != WAIT_OBJECT_0) continue;
+        if (i == 4) steps.fallback(g_movementGain);
+        else steps.submit(types[i], g_movementGain);
     }
 }
 
@@ -1477,7 +1478,7 @@ extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, 
         load_config_once();
         if (g_cfg.enabled && g_cfg.footstepGain > 0.0f) {
             g_movementGain = g_cfg.footstepGain * g_cfg.defaultGain;
-            for (unsigned i = 0; i < 3; ++i) {
+            for (unsigned i = 0; i < 5; ++i) {
                 std::wstring name = L"Local\\SekiroDualSense-Movement-" +
                     std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(i);
                 g_movementEvents[i] = CreateEventW(nullptr, FALSE, FALSE, name.c_str());

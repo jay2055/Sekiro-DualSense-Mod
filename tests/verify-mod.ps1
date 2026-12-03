@@ -30,8 +30,18 @@ foreach ($case in @(@(790010,0,$true,'Ready'),@(790010,50,$false,'Off'),@(202000
     if ($g.Update($case[0],$case[1],$case[2]).ToString() -ne $case[3]) { throw 'L2 regression' }
 }
 $movement = $a.GetType('MovementFeedback').GetMethod('Classify',40)
-foreach ($case in @(@(201000,0),@(201107,0),@(201110,-1),@(201200,-1),@(213100,-1),@(213115,1),@(201055,2),@(201147,2),@(202110,-1))) {
+foreach ($case in @(@(201000,0),@(201107,0),@(201110,-1),@(201200,-1),@(213100,-1),@(213115,1),@(201055,2),@(201147,2),@(201300,3),@(201340,-1),@(202110,-1))) {
     if ($movement.Invoke($null,@([long]$case[0])) -ne $case[1]) { throw 'Movement mapping mismatch' }
+}
+$cadenceType = $a.GetType('SlowWalkCadence')
+foreach ($speed in @(0.0, 0.6, 3.0)) {
+    $cadence = [Activator]::CreateInstance($cadenceType)
+    $update = $cadenceType.GetMethod('Update',36)
+    $steps = 0
+    for ($ms=0; $ms -le 2000; $ms+=25) {
+        if ($update.Invoke($cadence,@([single]($speed*$ms/1000),[single]0,[single]0,[long]$ms))) {++$steps}
+    }
+    if (($speed -eq 0.6 -and $steps -ne 3) -or ($speed -ne 0.6 -and $steps -ne 0)) { throw 'Slow walk cadence mismatch' }
 }
 $testType = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($installer)).GetType('DualSenseSfxHaptics.ModInstall')
 $mod = $testType.GetConstructors(36)[0].Invoke(@([string]$game,[string]$payload))

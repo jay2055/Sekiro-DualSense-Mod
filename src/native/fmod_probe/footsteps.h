@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstdint>
 
-enum class StepSurface { none, common, stone, wood, snow, takeoff, stomp, landing };
+enum class StepSurface { none, common, stone, wood, snow, takeoff, stomp, landing, wall };
 
 inline StepSurface step_surface(int idx) {
     if (idx >= 60 && idx <= 64) return StepSurface::common;
@@ -24,11 +24,27 @@ class Footsteps {
     };
     Step slots[16]{};
     uint64_t now = 0;
+    uint64_t lastAudioStep = 0, lastFallback = 0;
+    bool sawAudioStep = false, sawFallback = false;
     bool nextLeft = true;
 
 public:
-    void submit(StepSurface surface, float gain) {
+    void fallback(float gain) {
+        // Slow step candidates arrive from measured movement distance. A recent
+        // sound takes priority, and a nearby late sound belongs to this step.
+        if (sawAudioStep && now - lastAudioStep < 28800) return;
+        submit(StepSurface::common, gain, true);
+    }
+
+    void submit(StepSurface surface, float gain, bool estimated = false) {
         if (surface == StepSurface::none || gain <= 0) return;
+        if (surface <= StepSurface::snow) {
+            if (estimated) { sawFallback = true; lastFallback = now; }
+            else {
+                sawAudioStep = true; lastAudioStep = now;
+                if (sawFallback && now - lastFallback < 6720) return;
+            }
+        }
         Step* freeSlot = nullptr;
         Step* partner = nullptr;
         for (Step& step : slots) {
@@ -66,8 +82,9 @@ public:
                 case StepSurface::wood: frames = 1632; hz = 124; level = 0.39f; break;
                 case StepSurface::snow: frames = 1920; hz = 96; level = 0.31f; break;
                 case StepSurface::takeoff: frames = 2304; hz = 104; level = 0.37f; break;
-                case StepSurface::stomp: frames = 3456; hz = 118; level = 0.62f; break;
+                case StepSurface::stomp: frames = 5376; hz = 92; level = 1.25f; break;
                 case StepSurface::landing: frames = 3840; hz = 73; level = 0.54f; break;
+                case StepSurface::wall: frames = 2976; hz = 158; level = 0.79f; break;
                 default: break;
             }
             const uint64_t finish = step.start + frames;

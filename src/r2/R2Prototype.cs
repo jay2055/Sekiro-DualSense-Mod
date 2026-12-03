@@ -16,6 +16,7 @@ sealed class Equipment : IDisposable
     readonly long root;
     readonly long worldRoot;
     readonly byte[] bytes = new byte[8];
+    readonly byte[] positionBytes = new byte[12];
 
     public Equipment(Process game)
     {
@@ -54,12 +55,30 @@ sealed class Equipment : IDisposable
         return Read(row + 4, 4);
     }
     public void Dispose() { handle.Dispose(); }
-    public long Animation()
+    long Modules()
     {
         long world = Read(worldRoot, 8);
         long wolf = Read(world + 0x88, 8);
-        long modules = Read(wolf + 0x1ff8, 8);
-        long timeAct = Read(modules + 0x10, 8);
+        return Read(wolf + 0x1ff8, 8);
+    }
+
+    public bool Position(out float x, out float y, out float z)
+    {
+        x = y = z = 0;
+        long physics = Read(Modules() + 0x68, 8);
+        IntPtr count;
+        if (physics < 65536 || handle.IsInvalid ||
+            !ReadProcessMemory(handle, new IntPtr(physics + 0x80), positionBytes, new IntPtr(12), out count) ||
+            count.ToInt64() != 12) return false;
+        x = BitConverter.ToSingle(positionBytes, 0);
+        y = BitConverter.ToSingle(positionBytes, 4);
+        z = BitConverter.ToSingle(positionBytes, 8);
+        return (Math.Abs(x) < 100000 && Math.Abs(y) < 100000 && Math.Abs(z) < 100000);
+    }
+
+    public long Animation()
+    {
+        long timeAct = Read(Modules() + 0x10, 8);
         // The Sekiro 1.06 TimeAct queue has ten 0x14-byte records.
         long next = Read(timeAct + 0xe8, 4);
         if (next < 0 || next >= 10) return -1;
@@ -87,8 +106,10 @@ static class Prosthetics
 
 sealed class MovementFeedback : IDisposable
 {
-    readonly EventWaitHandle[] signals = new EventWaitHandle[3];
+    readonly EventWaitHandle[] signals = new EventWaitHandle[5];
     long previous = -1;
+    long lastWall = -1000;
+    readonly SlowWalkCadence walk = new SlowWalkCadence();
 
     internal MovementFeedback(int pid)
     {
@@ -101,23 +122,77 @@ sealed class MovementFeedback : IDisposable
         if ((animation >= 201000 && animation <= 201009) ||
             (animation >= 201100 && animation <= 201109)) return 0;
         if (animation == 213115) return 1;
+        if (animation == 201300) return 3;
         if ((animation >= 201040 && animation <= 201059) ||
             (animation >= 201140 && animation <= 201159)) return 2;
         return -1;
     }
 
-    internal void Update(long animation)
+    internal void Update(long animation, long now, Equipment equipment)
     {
         int current = Classify(animation);
-        if (current >= 0 && current != Classify(previous) && signals[current] != null)
+        if (current >= 0 && current != Classify(previous) && signals[current] != null &&
+            (current != 3 || now - lastWall >= 225))
+        {
             signals[current].Set();
+            if (current == 3) lastWall = now;
+        }
         previous = animation;
+        if (signals[4] != null)
+        {
+            float x, y, z;
+            if ((animation == 790010 || animation >= 0 && animation < 500) &&
+                equipment.Position(out x, out y, out z))
+            {
+                if (walk.Update(x, y, z, now)) signals[4].Set();
+            }
+            else walk.Reset();
+        }
     }
 
     public void Dispose()
     {
         foreach (var signal in signals)
             if (signal != null) signal.Dispose();
+    }
+}
+
+sealed class SlowWalkCadence
+{
+    float x, y, z;
+    long sampled = -1, moved = -1000, pulsed = -1000;
+    double distance;
+
+    internal void Reset()
+    {
+        sampled = -1;
+        distance = 0;
+    }
+
+    internal bool Update(float nextX, float nextY, float nextZ, long now)
+    {
+        double dx = nextX - x, dz = nextZ - z;
+        double horizontal = Math.Sqrt(dx * dx + dz * dz);
+        double vertical = Math.Abs(nextY - y);
+        long interval = sampled < 0 ? 0 : now - sampled;
+        x = nextX; y = nextY; z = nextZ; sampled = now;
+        if (interval <= 0 || interval > 125 || horizontal > 2.2 * interval / 1000.0 ||
+            vertical > Math.Max(0.018, 1.1 * horizontal))
+        {
+            distance = 0;
+            return false;
+        }
+        if (horizontal < 0.08 * interval / 1000.0)
+        {
+            if (now - moved > 170) distance = 0;
+            return false;
+        }
+        moved = now;
+        distance += horizontal;
+        if (distance < 0.32 || now - pulsed < 300) return false;
+        distance = 0;
+        pulsed = now;
+        return true;
     }
 }
 
@@ -320,7 +395,7 @@ static class SekiroDualSense
             bool playing = active && player > 0;
             bool ready = marker.Visible(playing ? window : IntPtr.Zero, now);
             long animation = playing ? equipment.Animation() : -1;
-            movement.Update(animation);
+            movement.Update(animation, now, equipment);
             HookEffect pull = grapple.Update(animation, now, ready);
             output.Apply(profile, pull);
             Thread.Sleep(25);

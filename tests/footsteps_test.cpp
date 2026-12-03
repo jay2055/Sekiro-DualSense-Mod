@@ -48,6 +48,20 @@ int main() {
     auto stomp = render_pair(StepSurface::stomp, StepSurface::none, 0);
     auto landing = render_pair(StepSurface::landing, StepSurface::none, 0);
     if (takeoff == stomp || stomp == landing || takeoff == landing) return 10;
+    auto wall = render_pair(StepSurface::wall, StepSurface::none, 0);
+    if (wall == stomp || wall == landing) return 11;
+    Footsteps fallback;
+    Buffer fallbackL{}, fallbackR{};
+    fallback.fallback(0.3f);
+    fallback.submit(StepSurface::stone, 0.3f);
+    fallback.mix(fallbackL.data(), fallbackR.data(), 6000);
+    if (fallbackL != render_pair(StepSurface::common, StepSurface::none, 0)) return 12;
+    Footsteps audioFirst;
+    fallbackL.fill(0); fallbackR.fill(0);
+    audioFirst.submit(StepSurface::stone, 0.3f);
+    audioFirst.fallback(0.3f);
+    audioFirst.mix(fallbackL.data(), fallbackR.data(), 6000);
+    if (fallbackL != render_pair(StepSurface::stone, StepSurface::none, 0)) return 13;
     std::puts("Material, pairing, stereo, movement and mute checks passed.");
     return 0;
 }
