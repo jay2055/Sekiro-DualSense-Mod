@@ -11,6 +11,7 @@
 #include <ksmedia.h>
 #include <avrt.h>
 #include <atomic>
+#include <vector>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -58,8 +59,9 @@ static IMMDevice* find_target(IMMDeviceEnumerator* en, bool* outIsCable) {
     if (FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col))) return nullptr;
     UINT n = 0; col->GetCount(&n); IMMDevice* found = nullptr;
     for (UINT i = 0; i < n && !found; ++i) {
-        IMMDevice* d = nullptr; col->Item(i, &d);
-        IPropertyStore* ps = nullptr; d->OpenPropertyStore(STGM_READ, &ps);
+        IMMDevice* d = nullptr; if (FAILED(col->Item(i, &d))) continue;
+        IPropertyStore* ps = nullptr;
+        if (FAILED(d->OpenPropertyStore(STGM_READ, &ps))) { d->Release(); continue; }
         PROPVARIANT nm; PropVariantInit(&nm); ps->GetValue(PKEY_Device_FriendlyName, &nm);
         char nb[512]=""; if(nm.vt==VT_LPWSTR) WideCharToMultiByte(CP_UTF8,0,nm.pwszVal,-1,nb,sizeof(nb),0,0);
         if (strstr(nb, target)) { found = d; d->AddRef(); hlog("found: %s", nb); }
@@ -68,67 +70,91 @@ static IMMDevice* find_target(IMMDeviceEnumerator* en, bool* outIsCable) {
     col->Release(); return found;
 }
 
-static DWORD WINAPI render_thread(LPVOID) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IMMDeviceEnumerator* en = nullptr;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en))) return 1;
-
-    IMMDevice* dev = nullptr; bool isCable = false;
-    for (int t = 0; t < 600 && !dev; ++t) { dev = find_target(en, &isCable); if (!dev) Sleep(100); }
-    if (!dev) { hlog("目标设备未找到"); en->Release(); return 1; }
-
+// Each reconnect owns a complete WASAPI session, including early-return paths.
+struct AudioSession {
+    IMMDevice* dev = nullptr;
     IAudioClient* ac = nullptr;
+    IAudioRenderClient* rc = nullptr;
+    IPropertyStore* ps = nullptr;
+    WAVEFORMATEX* format = nullptr;
+    PROPVARIANT df{};
+    HANDLE evt = nullptr;
+    ~AudioSession() {
+        if (rc) rc->Release();
+        if (ac) ac->Release();
+        if (evt) CloseHandle(evt);
+        if (ps) ps->Release();
+        if (dev) dev->Release();
+        CoTaskMemFree(format);
+        PropVariantClear(&df);
+    }
+};
+
+static DWORD render_session(IMMDeviceEnumerator* en) {
+    AudioSession session;
+    bool isCable = false;
+    auto& dev = session.dev;
+    dev = find_target(en, &isCable);
+    if (!dev) return 1;
+    auto& ac = session.ac;
     if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&ac))) { hlog("Activate fail"); return 1; }
 
     // 读真实格式，判断声道数 → 决定模式
-    IPropertyStore* ps = nullptr; dev->OpenPropertyStore(STGM_READ, &ps);
-    PROPVARIANT df; PropVariantInit(&df); ps->GetValue(PK_DevFmt, &df);
+    auto& ps = session.ps;
+    auto& df = session.df;
+    if (FAILED(dev->OpenPropertyStore(STGM_READ, &ps)) || FAILED(ps->GetValue(PK_DevFmt, &df))) return 1;
     int devCh = 2;
     if (df.vt==VT_BLOB && df.blob.cbSize>=sizeof(WAVEFORMATEX)) devCh = ((WAVEFORMATEX*)df.blob.pBlobData)->nChannels;
 
     bool exclusive = (devCh >= 4) && !isCable;   // DualSense 走独占；CABLE 走共享
-    WAVEFORMATEX* pfmt = nullptr;
+    auto& pfmt = session.format;
     bool isFloat = false;
     HRESULT hr;
     REFERENCE_TIME defP=0, minP=0; ac->GetDevicePeriod(&defP,&minP);
 
     if (exclusive) {
-        pfmt = (WAVEFORMATEX*)malloc(df.blob.cbSize); memcpy(pfmt, df.blob.pBlobData, df.blob.cbSize);
+        pfmt = (WAVEFORMATEX*)CoTaskMemAlloc(df.blob.cbSize);
+        if (!pfmt) return 1;
+        memcpy(pfmt, df.blob.pBlobData, df.blob.cbSize);
         REFERENCE_TIME dur = defP;
         hr = ac->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, dur, dur, pfmt, nullptr);
         if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
             UINT32 fr=0; ac->GetBufferSize(&fr); dur=(REFERENCE_TIME)(10000.0*1000/pfmt->nSamplesPerSec*fr+0.5);
-            ac->Release(); dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)&ac);
+            ac->Release(); ac = nullptr;
+            if (FAILED(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)&ac))) return 1;
             hr = ac->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, dur, dur, pfmt, nullptr);
         }
     } else {
-        ac->GetMixFormat(&pfmt);                 // 共享：用混音格式（通常 float 2ch）
+        if (FAILED(ac->GetMixFormat(&pfmt))) return 1;
         isFloat = (pfmt->wBitsPerSample == 32);
         hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, pfmt, nullptr);
     }
-    PropVariantClear(&df); ps->Release();
     if (FAILED(hr)) { hlog("Initialize fail 0x%08lx (exclusive=%d)", (unsigned long)hr, (int)exclusive); return 1; }
 
     const int CH = pfmt->nChannels, BITS = pfmt->wBitsPerSample;
-    HANDLE evt = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    ac->SetEventHandle(evt);
-    UINT32 bufFrames=0; ac->GetBufferSize(&bufFrames);
-    IAudioRenderClient* rc=nullptr;
+    if ((!isFloat && BITS != 16) || !pfmt->nSamplesPerSec) return 1;
+    HANDLE evt = session.evt = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    if (!evt || FAILED(ac->SetEventHandle(evt))) return 1;
+    UINT32 bufFrames=0;
+    if (FAILED(ac->GetBufferSize(&bufFrames)) || !bufFrames || bufFrames > 192000) return 1;
+    auto& rc = session.rc;
     if (FAILED(ac->GetService(__uuidof(IAudioRenderClient),(void**)&rc))) { hlog("GetService fail"); return 1; }
-    DWORD taskIdx=0; HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio",&taskIdx);
+    std::vector<float> hapL(bufFrames), hapR(bufFrames);
     BYTE* p=nullptr; if (SUCCEEDED(rc->GetBuffer(bufFrames,&p))) rc->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
-    ac->Start();
+    if (FAILED(ac->Start())) return 1;
+    DWORD taskIdx=0; HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio",&taskIdx);
     hlog("started: exclusive=%d CH=%d bits=%d float=%d bufFrames=%u", (int)exclusive, CH, BITS, (int)isFloat, bufFrames);
 
     float lpK = (HAP_LP_HZ>0) ? (1.0f - expf(-2.0f*(float)PI*HAP_LP_HZ/pfmt->nSamplesPerSec)) : 1.0f;
-    float lpL = 0, lpR = 0; static float hapL[8192], hapR[8192];
+    float lpL = 0, lpR = 0;
 
     while (g_started) {
-        if (WaitForSingleObject(evt, 1000) != WAIT_OBJECT_0) continue;
-        UINT32 pad=0; ac->GetCurrentPadding(&pad);
+        if (WaitForSingleObject(evt, 2000) != WAIT_OBJECT_0) break;
+        UINT32 pad=0;
+        if (!exclusive && (FAILED(ac->GetCurrentPadding(&pad)) || pad > bufFrames)) break;
         UINT32 avail = bufFrames - pad; if (!avail) continue;
         if (FAILED(rc->GetBuffer(avail,&p))) break;
-        int got = haptic_pull_audio(hapL, hapR, (int)avail);
+        int got = haptic_pull_audio(hapL.data(), hapR.data(), (int)avail);
         for (UINT32 i=0;i<avail;i++) {
             float xL = got ? hapL[i] : 0.0f;
             float xR = got ? hapR[i] : 0.0f;
@@ -144,10 +170,20 @@ static DWORD WINAPI render_thread(LPVOID) {
                 else         ((short*)p)[i*CH+c] = (short)(s*32767.0f);
             }
         }
-        rc->ReleaseBuffer(avail, 0);
+        if (FAILED(rc->ReleaseBuffer(avail, 0))) break;
     }
     ac->Stop(); if (mm) AvRevertMmThreadCharacteristics(mm);
-    rc->Release(); CloseHandle(evt); ac->Release(); dev->Release(); en->Release(); CoUninitialize();
+    return 0;
+}
+
+static DWORD WINAPI render_thread(LPVOID) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    IMMDeviceEnumerator* en = nullptr;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en))) {
+        while (g_started) { render_session(en); Sleep(1500); }
+        en->Release();
+    }
+    CoUninitialize();
     return 0;
 }
 
@@ -156,5 +192,6 @@ extern "C" void haptic_out_start() {
     char path[MAX_PATH]="haptic_out_log.txt"; char* up=nullptr; size_t n=0;   // 调试日志放 %TEMP%，不脏桌面
     if (_dupenv_s(&up,&n,"TEMP")==0 && up) { _snprintf_s(path,sizeof(path),_TRUNCATE,"%s\\haptic_out_log.txt",up); free(up); }
     fopen_s(&g_hlog, path, "w"); hlog("=== haptic_out start ===");
-    CreateThread(nullptr, 0, render_thread, nullptr, 0, nullptr);
+    HANDLE thread = CreateThread(nullptr, 0, render_thread, nullptr, 0, nullptr);
+    if (thread) CloseHandle(thread);
 }

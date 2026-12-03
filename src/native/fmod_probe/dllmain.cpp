@@ -31,6 +31,7 @@
 #include <cstdarg>
 #include <cmath>
 #include <cstdlib>
+#include "footsteps.h"
 #include <share.h>   // _fsopen / _SH_DENYWR：日志用共享读打开，游戏运行时外部也能读
 
 // --- FMOD 不透明类型，避免引入 FMOD 头文件 ---
@@ -71,6 +72,7 @@ static HMODULE g_orig = nullptr;
 // （为什么不用 PE forwarder：Windows 的 forwarder 解析走受限搜索路径，不含应用目录，
 //  转发到游戏目录里的 fmodex64_orig.dll 会失败——实测 err 127。jmp 桩绕开这个限制。）
 #include "thunks_gen.h"
+#include "trigger_worker.h"
 extern "C" void* g_thunk_targets[THUNK_COUNT] = { nullptr };
 
 // Sound* -> 来源 bank 文件名（basename）
@@ -98,12 +100,12 @@ static const char* sound_meaning(int idx) {
     if (idx >= 33  && idx <= 35)  return "归佛/传送";          // 自测:佛雕点传送(smain_jaj)
     if (idx >= 57  && idx <= 59)  return "死字咚/死亡屏幕";    // 自测:死亡时(smain_jaj)
     if (idx == 1031|| idx == 1032) return "加载画面标记(误标定,已禁震)"; // 2026-07-13 按键打点证伪，不是地名
-    if (idx >= 60  && idx <= 64)  return "脚步(通用)";         // 自测:所有地面每步都刷(太频繁,不收)
+    if (idx >= 60  && idx <= 64)  return "脚步(通用)";
     if (idx >= 579 && idx <= 582) return "木质脚步";           // 自测:木板脚步(曾误认为闪避)
     if (idx >= 629 && idx <= 632) return "雪地脚步";           // 自测:雪地脚步
     if (idx == 330 || idx == 331) return "不死斩挥刀";          // 自测：每挥一次刷一次
     if (idx == 641) return "?(曾误归不死斩,已摘除待查)";        // 2026-07-13 清水寺(木头地)测出，用户确认当时是普通挥刀非不死斩技能，先禁震
-    if (idx >= 476 && idx <= 486) return "石头脚步";             // 2026-07-13 实测确认是脚步不是突刺，不收
+    if (idx >= 476 && idx <= 486) return "石头脚步";
     if (idx == 1033 || idx == 1034) return "休息循环音(实测确认,不要震)"; // 2026-07-13 mark 三连确认是坐着休息时的循环环境音，用户反馈无心跳感，不加
     if (idx >= 1028 && idx <= 1030) return "首次坐佛候选(测试中)"; // 2026-07-13 只在"第一次坐佛"那次窗口出现，测试是否该震
     if (idx >= 401 && idx <= 402) return "水月反击(识破)";      // 2026-07-16 mark 打点两次确认(Δ15ms/453ms)
@@ -153,9 +155,6 @@ static bool is_haptic_event(int idx) {
     // 2026-07-13 641 曾误归"不死斩"，用户确认清水寺(木头地)那次其实是普通挥刀，
     // 跟真正的不死斩(石头地=330/331)对不上，先摘掉，具体是什么待查。
     if (idx == 641) return false;
-    // 2026-07-13 476-486 测试结果：用户确认这是石头地脚步(不是突刺)，跟 60-64/579-582/629-632
-    // 一样属于"地面脚步"大类，故意不收，禁震。
-    if (idx >= 476 && idx <= 486) return false;
     // 1033/1034：mark 三连确认是休息循环音，用户反馈没有心跳感，明确不要，禁震。
     if (idx == 1033 || idx == 1034) return false;
     // 1028-1030：只在"第一次坐佛"窗口出现过一次，测试是否该震。
@@ -178,7 +177,7 @@ static bool is_haptic_event(int idx) {
     if (idx >= 57 && idx <= 59)   return true;   // "死"字屏幕咚/死亡 stinger
     // 2026-07-13 按键打点证伪：1031/1032 两次命中都对应"加载画面"而非真地名，误标定，已禁震。
     if (idx == 1031 || idx == 1032) return false;
-    // 注意：故意不收 60-64(通用脚步,走哪震哪太乱)、579-582/629-632(地面脚步)、174/1305/1306(不死斩血焰循环音)、
+    // 注意：故意不收 174/1305/1306(不死斩血焰循环音)、
     //       xm11.fsb idx=0(区域环境音,一直响)、smain_jaj idx=7(该bank也含游戏内声音,故按具体idx收而非整bank)
     return false;
 }
@@ -245,6 +244,7 @@ struct HapticConfig {
     bool dumpEnabled = true;
     bool useBuiltinDefaults = false;
     float defaultGain = 1.0f;
+    float footstepGain = 0.3f;
     std::unordered_map<int, EffectRule> effects;
 };
 
@@ -309,6 +309,7 @@ static void write_default_config_if_missing() {
         "{\n"
         "  \"enabled\": true,\n"
         "  \"defaultGain\": 1.0,\n"
+        "  \"footstepGain\": 0.3,\n"
         "  \"dumpEnabled\": true,\n"
         "  \"useBuiltinDefaults\": false,\n"
         "  \"effects\": {}\n"
@@ -360,21 +361,24 @@ static HapticConfig parse_config(const std::string& text) {
     HapticConfig cfg;
     size_t effectsPos = text.find("\"effects\"");
     std::string root = effectsPos == std::string::npos ? text : text.substr(0, effectsPos);
+    size_t open = text.find('{', effectsPos);
+    size_t close = std::string::npos;
+    if (open != std::string::npos) {
+        int depth = 0;
+        for (size_t i = open; i < text.size(); ++i) {
+            if (text[i] == '{') ++depth;
+            else if (text[i] == '}' && --depth == 0) { close = i; break; }
+        }
+        if (close != std::string::npos) root += text.substr(close + 1);
+    }
     bool b = false; float f = 0;
     if (find_json_bool(root, "enabled", &b)) cfg.enabled = b;
     if (find_json_bool(root, "dumpEnabled", &b)) cfg.dumpEnabled = b;
     if (find_json_bool(root, "useBuiltinDefaults", &b)) cfg.useBuiltinDefaults = b;
     if (find_json_float(root, "defaultGain", &f)) cfg.defaultGain = clamp_gain(f);
+    if (find_json_float(root, "footstepGain", &f) && std::isfinite(f))
+        cfg.footstepGain = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
 
-    if (effectsPos == std::string::npos) return cfg;
-    size_t open = text.find('{', effectsPos);
-    if (open == std::string::npos) return cfg;
-    int depth = 0;
-    size_t close = std::string::npos;
-    for (size_t i = open; i < text.size(); ++i) {
-        if (text[i] == '{') ++depth;
-        else if (text[i] == '}' && --depth == 0) { close = i; break; }
-    }
     if (close == std::string::npos) return cfg;
     size_t pos = open + 1;
     while (pos < close) {
@@ -429,7 +433,8 @@ static HapticDecision decide_haptic(int idx, const std::string& bank, bool bankA
     // 2026-07-13：曾经是"smain/main 开头的 bank 直接播放=无脑震"，不管 idx。这条 bank 也混着
     // 大量非战斗的场景/环境音（比如 idx=32，实测跑满4秒新上限、quiet 全程不掉、用户听不到对应
     // 声音——大概率是环境音被误抓），改成跟 (unknown) 子声音一样过 idx 白名单，不再整 bank 通吃。
-    bool enabled = g_cfg.useBuiltinDefaults && is_haptic_event(idx);
+    bool footstep = step_surface(idx) != StepSurface::none;
+    bool enabled = footstep || (g_cfg.useBuiltinDefaults && is_haptic_event(idx));
     float gain = g_cfg.defaultGain;
     bool dump = g_cfg.dumpEnabled;
     auto it = idx >= 0 ? g_cfg.effects.find(idx) : g_cfg.effects.end();
@@ -438,6 +443,10 @@ static HapticDecision decide_haptic(int idx, const std::string& bank, bool bankA
         if (rule.hasEnabled) enabled = rule.enabled;
         if (rule.hasGain) gain = rule.gain;
         if (rule.hasDump && rule.dump) dump = true;
+    }
+    if (footstep) {
+        gain *= g_cfg.footstepGain;
+        enabled = enabled && gain > 0.0f;
     }
     d.enabled = enabled;
     d.gain = clamp_gain(gain);
@@ -793,6 +802,7 @@ static std::atomic<unsigned long long> g_trimFramesTotal{0};
 static std::atomic<unsigned> g_starveCalls{0};   // 整次 pull 全程没读到任何数据
 static std::atomic<unsigned> g_starveSamples{0}; // 单个采样点没读到数据(局部欠载，got仍可能是1)
 static std::atomic<unsigned> g_pullCalls{0};
+static Footsteps g_steps; // protected by g_ringLock
 
 // 由 haptic_out 渲染线程调用：从环形缓冲连续读 n 个单声道样本
 extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
@@ -803,6 +813,8 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
     bool trimmed = false; unsigned trimmedFrames = 0;
     {
         std::lock_guard<std::mutex> lock(g_ringLock);
+        memset(outL, 0, sizeof(float) * n);
+        got = g_steps.mix(outL, n) ? 1 : 0;
         unsigned wr = g_wr.load(std::memory_order_acquire);
         unsigned rd = g_rd.load(std::memory_order_relaxed);
         avail = wr - rd;
@@ -817,11 +829,11 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
             rd = newRd;
         }
         for (int i = 0; i < n; ++i) {
-            float vl = 0, vr = 0;
+            float vl = outL[i], vr = outL[i];
             if (rd != wr) {
                 unsigned pos = rd & RMASK;
-                vl = g_ringL[pos] + g_ringGatedL[pos] * gate;
-                vr = g_ringR[pos] + g_ringGatedR[pos] * gate;
+                vl += g_ringL[pos] + g_ringGatedL[pos] * gate;
+                vr += g_ringR[pos] + g_ringGatedR[pos] * gate;
                 clear_mix_slot(rd);
                 ++rd;
                 got = 1;
@@ -1206,6 +1218,19 @@ static FMOD_RESULT channel_tap_read(FMOD_DSP_STATE_* state, float* in, float* ou
     float peak = 0.0f;
     bool channelReused = ctx.channel && current_channel_gen(ctx.channel) != ctx.channelGen;
     if (ctx.haptic && !ctx.hapticDone && !channelReused) {
+        StepSurface surface = step_surface(ctx.idx);
+        if (surface != StepSurface::none && length > 0) {
+            // Fire once on the first mixed block, including for channels created paused.
+            std::lock_guard<std::mutex> lock(g_dumpLock);
+            auto it = g_dspContext.find(state->instance);
+            if (it != g_dspContext.end() && !it->second.hapticDone) {
+                it->second.hapticDone = true;
+                it->second.haptic = false;
+                std::lock_guard<std::mutex> ringLock(g_ringLock);
+                g_steps.submit(surface, ctx.gain);
+            }
+            return 0;
+        }
         unsigned maxFrames = haptic_max_frames_for_idx(ctx.idx);
         unsigned remaining = ctx.hapticFrames < maxFrames ? maxFrames - ctx.hapticFrames : 0;
         unsigned frames = length < remaining ? length : remaining;
@@ -1434,6 +1459,7 @@ extern "C" FMOD_RESULT getSubSoundC_detour(void* self, int index, void** subsoun
 }
 
 extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, int paused, void** channel) {
+    start_trigger_worker();
     ensure_init();
     std::string bank = lookup_bank(sound);
     char subname[256] = "";
@@ -1454,7 +1480,8 @@ extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, 
     { std::lock_guard<std::mutex> g(g_lock); auto it = g_subIndex.find(sound); if (it != g_subIndex.end()) subIdx = it->second; }
     HapticDecision haptic = decide_haptic(subIdx, bank, verdict[0] == 'V');
     bool shouldHaptic = haptic.enabled;
-    int playPaused = shouldHaptic ? 1 : paused;
+    bool pauseForTap = shouldHaptic && channel && g_chSetPaused;
+    int playPaused = pauseForTap ? 1 : paused;
     FMOD_RESULT r = g_playSound(self, channelid, sound, playPaused, channel);
     // 换音代数：不管这次播的声音在不在白名单里，只要成功拿到 channel 就+1。
     // 这样别的 idx 借用同一个 channel 播放时，正在挂着的老 tap 能立刻发现"channel 已经不是我的了"。
@@ -1468,9 +1495,9 @@ extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, 
         // 合成脉冲现在叠加在 shape_haptic_sample 内部（is_pulse_event 判断），tap 正常挂、
         // 正常用真实音频驱动，不需要在这里特殊分支——两条路本来就是一起走同一个 tap。
         bool tapped = (r == 0 && channel && *channel) ? attach_channel_tap(self, *channel, subIdx, haptic.gain, haptic.dump, shouldHaptic, gen) : false;
-        if (g_chSetPaused && channel && *channel)
+        if (r == 0 && pauseForTap && *channel)
             g_chSetPaused(*channel, paused ? 1 : 0);
-        if (shouldHaptic && !tapped) {
+        if (shouldHaptic && !tapped && step_surface(subIdx) == StepSurface::none) {
             ensure_capture(self);
             logf("CHDSP: fallback master gate channel=%p r=%d idx=%d", channel ? *channel : nullptr, r, subIdx);
             g_gate.store(haptic.gain, std::memory_order_relaxed);

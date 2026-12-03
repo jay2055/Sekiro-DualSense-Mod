@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.15)
 project(fmod_probe CXX ASM_MASM)
+include(CTest)
+if (BUILD_TESTING)
+    add_executable(footsteps_test ../../../tests/footsteps_test.cpp)
+    set_property(TARGET footsteps_test PROPERTY CXX_STANDARD 17)
+    add_test(NAME footsteps COMMAND footsteps_test)
+endif()
 
 # 必须 64 位（只狼是 x64，fmodex64.dll 也是 x64）
 # thunks.asm: 360 个 jmp 跳转桩（自动生成），导出修饰名直接 jmp 到原函数

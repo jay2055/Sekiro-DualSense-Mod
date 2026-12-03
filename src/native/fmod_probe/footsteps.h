@@ -1,0 +1,83 @@
+#pragma once
+#include <cmath>
+#include <cstdint>
+
+enum class StepSurface { none, common, stone, wood, snow };
+
+inline StepSurface step_surface(int idx) {
+    if (idx >= 60 && idx <= 64) return StepSurface::common;
+    if (idx >= 476 && idx <= 486) return StepSurface::stone;
+    if (idx >= 579 && idx <= 582) return StepSurface::wood;
+    if (idx >= 629 && idx <= 632) return StepSurface::snow;
+    return StepSurface::none;
+}
+
+// Driven by the 48 kHz haptic render clock. The caller serializes submit and mix.
+class Footsteps {
+    static constexpr unsigned pairFrames = 1680; // 35 ms
+    struct Step {
+        StepSurface surface = StepSurface::none;
+        uint64_t arrival = 0, start = 0;
+        float gain = 0;
+        bool paired = false;
+    };
+    Step slots[16]{};
+    uint64_t now = 0;
+
+public:
+    void submit(StepSurface surface, float gain) {
+        if (surface == StepSurface::none || gain <= 0) return;
+        Step* freeSlot = nullptr;
+        Step* partner = nullptr;
+        for (Step& step : slots) {
+            if (step.surface == StepSurface::none) {
+                if (!freeSlot) freeSlot = &step;
+            } else if (!step.paired && now - step.arrival <= pairFrames &&
+                       (surface == StepSurface::common) != (step.surface == StepSurface::common) &&
+                       (!partner || step.arrival < partner->arrival)) {
+                partner = &step;
+            }
+        }
+        if (partner) {
+            partner->paired = true;
+            if (surface != StepSurface::common) {
+                partner->surface = surface;
+                partner->gain = gain;
+                partner->start = now;
+            }
+        } else if (freeSlot) {
+            *freeSlot = {surface, now, now + (surface == StepSurface::common ? pairFrames : 0), gain, false};
+        }
+    }
+
+    // Add each voice to a zeroed mono buffer before the existing stereo limiter.
+    bool mix(float* mono, unsigned count) {
+        const uint64_t end = now + count;
+        bool mixed = false;
+        for (Step& step : slots) {
+            if (step.surface == StepSurface::none) continue;
+            unsigned frames = 1920;
+            float hz = 85.0f, level = 0.23f;
+            switch (step.surface) {
+                case StepSurface::stone: frames = 1824; hz = 115; level = 0.32f; break;
+                case StepSurface::wood: frames = 2496; hz = 78; level = 0.27f; break;
+                case StepSurface::snow: frames = 2880; hz = 57; level = 0.18f; break;
+                default: break;
+            }
+            const uint64_t finish = step.start + frames;
+            const uint64_t from = now > step.start ? now : step.start;
+            const uint64_t until = end < finish ? end : finish;
+            for (uint64_t t = from; t < until; ++t) {
+                float age = static_cast<float>(t - step.start);
+                float attack = age < 96 ? age / 96 : 1.0f;
+                float tail = 1.0f - age / frames;
+                mono[t - now] += step.gain * level * attack * tail * tail *
+                                 sinf(age * hz * (6.2831853f / 48000.0f));
+            }
+            mixed |= from < until;
+            if (end >= finish) step = {};
+        }
+        now = end;
+        return mixed;
+    }
+};

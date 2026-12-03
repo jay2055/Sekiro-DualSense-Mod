@@ -42,14 +42,14 @@ public class MainForm : Form
 
     public MainForm()
     {
-        Text = "DualSense 音效触觉  v0.2";
+        Text = "DualSense 音效触觉  首发测试版";
         BackColor = BG;
         ForeColor = FG;
         Font = new Font("Microsoft YaHei UI", 9.5f);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(760, 480);
+        ClientSize = new Size(760, 552);
 
         BuildUi();
 
@@ -75,7 +75,7 @@ public class MainForm : Form
         };
         Controls.Add(title);
         var sub = new Label {
-            Text = "只把《只狼》的音效变成手柄细腻触觉（音乐/语音不震）",
+            Text = "USB DualSense · 自适应扳机、战斗触觉与脚步",
             ForeColor = MUTE, Location = new Point(x, y + 34), Size = new Size(w, 20),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
@@ -133,6 +133,35 @@ public class MainForm : Form
         mp.Controls.Add(btnUninstallIconMod);
         y += 90;
 
+        var footsteps = MakePanel("脚步力度（下次启动游戏生效）", x, y, w, 66);
+        Controls.Add(footsteps);
+        var strength = new TrackBar { Minimum = 0, Maximum = 100, TickFrequency = 10,
+            Location = new Point(12, 25), Size = new Size(350, 35) };
+        var amount = new Label { Location = new Point(375, 30), AutoSize = true, ForeColor = FG };
+        footsteps.Controls.Add(strength);
+        footsteps.Controls.Add(amount);
+        try {
+            var cfg = File.Exists(HapticsConfigFile) ? JsonNode.Parse(File.ReadAllText(HapticsConfigFile)) : null;
+            strength.Value = (int)Math.Round(Math.Clamp((double?)cfg?["footstepGain"] ?? 0.3, 0, 1) * 100);
+        } catch { strength.Value = 30; }
+        amount.Text = strength.Value == 0 ? "关闭" : strength.Value + "%";
+        strength.ValueChanged += (s, e) => {
+            try {
+                var cfg = JsonNode.Parse(File.ReadAllText(HapticsConfigFile)) as JsonObject
+                    ?? throw new IOException("触觉配置格式错误");
+                var effects = cfg["effects"];
+                cfg.Remove("effects");
+                cfg["footstepGain"] = strength.Value / 100.0;
+                if (effects != null) cfg["effects"] = effects;
+                string temp = HapticsConfigFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try {
+                    File.WriteAllText(temp, cfg.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                    File.Move(temp, HapticsConfigFile, true);
+                } finally { if (File.Exists(temp)) File.Delete(temp); }
+                amount.Text = strength.Value == 0 ? "关闭" : strength.Value + "%";
+            } catch (Exception ex) { Msg("脚步设置未保存：" + ex.Message, BAD); }
+        };
+        y += 72;
         // ---- 消息 ----
         lblMsg = new Label {
             Location = new Point(x, y), Size = new Size(w, 40), ForeColor = MUTE,
@@ -151,6 +180,7 @@ public class MainForm : Form
         var root = new JsonObject {
             ["enabled"] = true,
             ["defaultGain"] = 1.0,
+            ["footstepGain"] = 0.3,
             ["dumpEnabled"] = false,
             ["useBuiltinDefaults"] = true,
             ["effects"] = new JsonObject()
@@ -194,7 +224,7 @@ public class MainForm : Form
     void RefreshStatus()
     {
         string dir = txtGamePath.Text.Trim();
-        bool proxyBundled = File.Exists(ProxySrc);
+        bool proxyBundled = File.Exists(ProxySrc) && File.Exists(Path.Combine(Path.GetDirectoryName(ProxySrc)!, "SekiroDualSense.exe"));
         bool installed = IsInstalled(dir);
         bool gameRunning = Process.GetProcessesByName("sekiro").Length > 0;
         bool iconModInstalled = IsIconModInstalled(dir);
@@ -212,9 +242,10 @@ public class MainForm : Form
             iconModInstalled ? "PS5 按键图标已安装" : "PS5 按键图标未安装（可选）");
 
         // 按钮可用性
-        btnInstall.Enabled = proxyBundled && Directory.Exists(dir) && !gameRunning && !installed;
+        btnInstall.Enabled = proxyBundled && Directory.Exists(dir) && !gameRunning;
+        btnInstall.Text = installed ? "修复 / 更新" : "安装到游戏";
         btnUninstall.Enabled = installed && !gameRunning;
-        btnInstallIconMod.Enabled = iconModBundled && Directory.Exists(dir) && !gameRunning && !iconModInstalled;
+        btnInstallIconMod.Enabled = iconModBundled && Directory.Exists(dir) && !gameRunning;
         btnUninstallIconMod.Enabled = iconModInstalled && !gameRunning;
 
         if (!proxyBundled) Msg("⚠ 找不到打包的代理 DLL（proxy\\fmodex64.dll）。请先编译 fmod_probe。", BAD);
@@ -233,61 +264,22 @@ public class MainForm : Form
     // ============================ 安装/卸载 ============================
     bool IsInstalled(string dir)
     {
-        try {
-            if (!Directory.Exists(dir) || !File.Exists(ProxySrc)) return false;
-            string gameDll = Path.Combine(dir, "fmodex64.dll");
-            string orig = Path.Combine(dir, "fmodex64_orig.dll");
-            if (!File.Exists(gameDll) || !File.Exists(orig)) return false;
-            return new FileInfo(gameDll).Length == new FileInfo(ProxySrc).Length;
-        } catch { return false; }
+        return Directory.Exists(dir) && File.Exists(Path.Combine(dir, "SekiroDualSense.install"));
     }
 
-    void DoInstall()
+    void ChangeInstall(bool install)
     {
-        string dir = txtGamePath.Text.Trim();
         try {
-            if (Process.GetProcessesByName("sekiro").Length > 0) { Msg("请先关闭只狼再安装。", BAD); return; }
-            if (!File.Exists(ProxySrc)) { Msg("找不到代理 DLL。", BAD); return; }
-            string gameDll = Path.Combine(dir, "fmodex64.dll");
-            string orig = Path.Combine(dir, "fmodex64_orig.dll");
-            string backup = Path.Combine(dir, "fmodex64.dll.backup_original");
-
-            if (!File.Exists(orig))
-            {
-                if (!File.Exists(gameDll)) { Msg("游戏目录里没有 fmodex64.dll，路径可能不对。", BAD); return; }
-                long sz = new FileInfo(gameDll).Length;
-                if (sz < 500 * 1024) {
-                    if (MessageBox.Show("当前 fmodex64.dll 偏小，可能不是原版引擎（或已被改过）。仍要继续吗？",
-                        "确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-                }
-                File.Copy(gameDll, orig);                       // 备份真引擎为 _orig
-                if (!File.Exists(backup)) File.Copy(gameDll, backup);
-            }
-            File.Copy(ProxySrc, gameDll, true);                 // 覆盖为我们的代理
-            Msg("✓ 安装成功！用 Steam Input 启动只狼，USB 接 DualSense 即可。", OK);
-        }
-        catch (UnauthorizedAccessException) { Msg("权限不足：请右键\"以管理员身份运行\"本程序后重试。", BAD); }
-        catch (Exception ex) { Msg("安装失败：" + ex.Message, BAD); }
+            if (Process.GetProcessesByName("sekiro").Length > 0) { Msg("请先关闭只狼。", BAD); return; }
+            var mod = new ModInstall(txtGamePath.Text.Trim(), Path.GetDirectoryName(ProxySrc)!);
+            if (install) mod.Install(); else mod.Uninstall();
+            Msg(install ? "安装完成。下次从 Steam 进入游戏自动生效。" : "已还原原版音频引擎。", OK);
+        } catch (Exception ex) { Msg(ex.Message, BAD); }
         RefreshStatus();
     }
 
-    void DoUninstall()
-    {
-        string dir = txtGamePath.Text.Trim();
-        try {
-            if (Process.GetProcessesByName("sekiro").Length > 0) { Msg("请先关闭只狼再卸载。", BAD); return; }
-            string gameDll = Path.Combine(dir, "fmodex64.dll");
-            string orig = Path.Combine(dir, "fmodex64_orig.dll");
-            if (!File.Exists(orig)) { Msg("找不到备份 fmodex64_orig.dll，无法自动还原。", BAD); return; }
-            if (File.Exists(gameDll)) File.Delete(gameDll);
-            File.Move(orig, gameDll);                            // 还原真引擎
-            Msg("✓ 已卸载，游戏恢复原状。", OK);
-        }
-        catch (UnauthorizedAccessException) { Msg("权限不足：请以管理员身份运行后重试。", BAD); }
-        catch (Exception ex) { Msg("卸载失败：" + ex.Message, BAD); }
-        RefreshStatus();
-    }
-
+    void DoInstall() => ChangeInstall(true);
+    void DoUninstall() => ChangeInstall(false);
     // ============================ 设备检测 ============================
     static bool DetectDualSense()
     {
@@ -302,11 +294,7 @@ public class MainForm : Form
     // ============================ PS5 按键图标模组（可选，第三方） ============================
     bool IsIconModInstalled(string dir)
     {
-        try {
-            if (!Directory.Exists(dir)) return false;
-            return File.Exists(Path.Combine(dir, "dinput8.dll")) &&
-                   File.Exists(Path.Combine(dir, "mods", "menu", "hi", "01_common.tpf.dcx"));
-        } catch { return false; }
+        return new IconInstall(dir, IconModSrcDir).HasReceipt;
     }
 
     void DoInstallIconMod()
@@ -314,16 +302,7 @@ public class MainForm : Form
         string dir = txtGamePath.Text.Trim();
         try {
             if (Process.GetProcessesByName("sekiro").Length > 0) { Msg("请先关闭只狼再安装图标模组。", BAD); return; }
-            if (!Directory.Exists(IconModSrcDir)) { Msg("找不到打包的图标模组素材（iconmod\\）。", BAD); return; }
-            if (!Directory.Exists(dir)) { Msg("请先选择只狼游戏目录。", BAD); return; }
-            foreach (string src in Directory.GetFiles(IconModSrcDir, "*", SearchOption.AllDirectories))
-            {
-                string rel = Path.GetRelativePath(IconModSrcDir, src);
-                if (rel.Equals("CREDITS.txt", StringComparison.OrdinalIgnoreCase)) continue; // 署名文件留在安装包里，不用拷进游戏目录
-                string dest = Path.Combine(dir, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Copy(src, dest, true);
-            }
+            new IconInstall(dir, IconModSrcDir).Install();
             Msg("✓ PS5 图标模组已安装（Mod Engine + PS5 Glyphs），下次启动只狼生效。", OK);
         }
         catch (UnauthorizedAccessException) { Msg("权限不足：请以管理员身份运行后重试。", BAD); }
@@ -336,10 +315,8 @@ public class MainForm : Form
         string dir = txtGamePath.Text.Trim();
         try {
             if (Process.GetProcessesByName("sekiro").Length > 0) { Msg("请先关闭只狼再卸载图标模组。", BAD); return; }
-            string dinput = Path.Combine(dir, "dinput8.dll");
-            if (File.Exists(dinput)) File.Delete(dinput);
-            // modengine.ini 和 mods 文件夹留着不影响原版（下次重装 dinput8.dll 会自动认得），不强制删
-            Msg("✓ 已卸载图标模组（删掉 dinput8.dll 即可，游戏恢复 Xbox 图标）。", OK);
+            new IconInstall(dir, IconModSrcDir).Uninstall();
+            Msg("✓ 图标卸载完成，已保留共享文件及手动修改的文件。", OK);
         }
         catch (UnauthorizedAccessException) { Msg("权限不足：请以管理员身份运行后重试。", BAD); }
         catch (Exception ex) { Msg("卸载图标模组失败：" + ex.Message, BAD); }

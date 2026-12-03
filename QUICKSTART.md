@@ -1,100 +1,14 @@
-# 快速开始指南
+# 安装与使用
 
-## 项目已成功创建！✅
+适用于 Windows x64、Steam《只狼》1.06（程序版本 1.6.0.0）和 USB 有线标准 DualSense。请在 Steam 中为《只狼》启用 Steam Input。
 
-你现在拥有一个完整的 **DualSense 手柄震动控制工具** - Electron + React 桌面应用。
+1. 退出游戏；若曾用过独立扳机原型，关闭其黑色窗口。
+2. 完整解压发行包，保留安装器旁的 `proxy` 子目录。运行 `DualSenseSfxHaptics.exe`。
+3. 选中含 `sekiro.exe` 的目录，点「安装到游戏」。程序会备份 FMOD 引擎；已安装支持的上游音效版可直接升级。
+4. USB 接手柄，照常从 Steam 进入游戏。第一次游戏音效会启动后台扳机程序，退出游戏后它会释放手柄并结束。
 
-### 📋 项目信息
+看见可用的绿色钩点时轻扣 L2 可感到阻力，移开即释放。飞行拉动阶段保留阻尼。R2 按当前选中的忍具自动切换力度；升级型沿用所属类别。切到空槽会释放 R2。
 
-- **技术栈**: Electron 27 + React 18 + Node.js
-- **目的**: Sony DualSense 5 手柄震动控制和游戏辅助
-- **状态**: 已配置，可立即开发
+脚步默认力度是 30%。在面板里调整「脚步力度」并重新启动游戏，设为 0 即关闭。卸载时先退出游戏，再点「卸载 / 还原」。可选 PS5 图标有独立的安装和卸载按钮。
 
-### 🚀 启动应用
-
-在 VS Code 中打开终端，运行以下命令：
-
-```bash
-npm run dev
-```
-
-这会同时启动：
-1. **React 开发服务器** (http://localhost:3000)
-2. **Electron 应用**
-
-### 📁 项目结构
-
-```
-dualsence sounds/
-├── src/
-│   ├── main/              # Electron 主进程
-│   │   ├── main.js        # 应用入口
-│   │   └── preload.js     # IPC 安全通道
-│   ├── renderer/          # React UI
-│   │   ├── App.jsx
-│   │   ├── App.css
-│   │   └── components/    # React 组件
-│   └── controllers/       # 业务逻辑
-│       └── DualSenseController.js
-├── public/                # 静态资源
-├── package.json
-├── README.md
-└── .vscode/
-    └── tasks.json         # 任务配置
-```
-
-### 🎮 功能特性
-
-✅ **控制器检测** - 自动检测已连接的 DualSense 手柄  
-✅ **自定义震动** - 独立控制左右电机 (0-100%)  
-✅ **时长设置** - 调整震动持续时间  
-✅ **8个预设** - 快速应用常用震动效果  
-✅ **实时监听** - 监听手柄连接/断开事件  
-
-### 🔧 可用命令
-
-| 命令 | 说明 |
-|------|------|
-| `npm run dev` | 开发模式 (React + Electron) |
-| `npm run react-start` | 仅运行 React 开发服务器 |
-| `npm run build` | 编译生产版本 |
-| `npm run electron-dev` | 仅运行 Electron |
-
-### ⚠️ 首次使用须知
-
-1. **连接手柄**: 将 DualSense 手柄通过 USB 或蓝牙连接到 Windows
-2. **启动应用**: 运行 `npm run dev`
-3. **检测手柄**: 应用会自动检测连接的手柄
-4. **测试震动**: 调整强度和时长，点击"发送震动"测试
-
-### 🐛 常见问题
-
-**Q: 手柄无法检测?**  
-A: 检查手柄是否已连接、尝试断开重新连接、或重启应用
-
-**Q: 我是初学者，不知道从哪开始改代码?**  
-A: 建议从这些文件开始：
-- [src/renderer/App.jsx](src/renderer/App.jsx) - 主应用逻辑
-- [src/controllers/DualSenseController.js](src/controllers/DualSenseController.js) - 手柄控制类
-
-**Q: 如何添加新的震动预设?**  
-A: 编辑 [src/renderer/components/VibrationControl.jsx](src/renderer/components/VibrationControl.jsx) 中的 `vibrationPresets` 数组
-
-### 📚 学习资源
-
-- [React 官方文档](https://react.dev)
-- [Electron 官方文档](https://www.electronjs.org/docs)
-- [DualSense 规格](https://en.wikipedia.org/wiki/DualSense)
-
-### 🎯 后续开发建议
-
-1. **改进 UI**: 添加更多样式和动画
-2. **扩展功能**: 添加LED灯光控制、触觉反馈等
-3. **游戏集成**: 开发特定游戏的震动配置
-4. **打包应用**: 使用 Electron Builder 创建安装程序
-
-### 💡 需要帮助?
-
-查看完整文档: [README.md](README.md)
-
-祝你开发愉快! 🎮🚀
+若面板提示 FMOD 文件或备份版本未知，请先检查其他模组；保留现有备份。绿点识别使用前台游戏窗口的画面，修改 HUD 颜色或隐藏 HUD 会影响预加载阻力。
