@@ -2,11 +2,12 @@
 #include <cmath>
 #include <cstdint>
 
-enum class StepSurface { none, common, stone, wood, snow, takeoff, stomp, landing, wall };
+enum class StepSurface { none, common, stone, ground, wood, snow, takeoff, stomp, landing, wall };
 
 inline StepSurface step_surface(int idx) {
     if (idx >= 60 && idx <= 64) return StepSurface::common;
     if (idx >= 476 && idx <= 486) return StepSurface::stone;
+    if (idx >= 553 && idx <= 556) return StepSurface::ground;
     if (idx >= 579 && idx <= 582) return StepSurface::wood;
     if (idx >= 629 && idx <= 632) return StepSurface::snow;
     return StepSurface::none;
@@ -15,7 +16,7 @@ inline StepSurface step_surface(int idx) {
 // Driven by the 48 kHz haptic render clock. The caller serializes submit and mix.
 class Footsteps {
     static constexpr unsigned pairFrames = 1680; // 35 ms
-    static constexpr unsigned duplicateFrames = 10560; // 220 ms
+    static constexpr unsigned lateCommonFrames = 7200; // 150 ms
     struct Step {
         StepSurface surface = StepSurface::none;
         uint64_t arrival = 0, start = 0;
@@ -25,21 +26,15 @@ class Footsteps {
     };
     Step slots[16]{};
     uint64_t now = 0;
-    uint64_t lastAudioStep = 0, lastFallback = 0;
-    bool sawAudioStep = false, sawFallback = false;
+    uint64_t lastMaterial = 0;
+    bool materialSeen = false;
     bool nextLeft = true;
 
 public:
-    bool fallback(float gain) {
-        if (sawAudioStep && now - lastAudioStep < duplicateFrames) return false;
-        submit(StepSurface::common, gain * 1.5f, true);
-        return true;
-    }
-
-    void submit(StepSurface surface, float gain, bool estimated = false) {
+    void submit(StepSurface surface, float gain) {
         if (surface == StepSurface::none || gain <= 0) return;
         const bool foot = surface <= StepSurface::snow;
-        if (foot && !estimated && sawFallback && now - lastFallback < duplicateFrames) return;
+        if (surface == StepSurface::common && materialSeen && now - lastMaterial < lateCommonFrames) return;
         Step* freeSlot = nullptr;
         Step* partner = nullptr;
         for (Step& step : slots) {
@@ -65,9 +60,9 @@ public:
         } else {
             return;
         }
-        if (foot) {
-            if (estimated) { sawFallback = true; lastFallback = now; }
-            else { sawAudioStep = true; lastAudioStep = now; }
+        if (foot && surface != StepSurface::common) {
+            materialSeen = true;
+            lastMaterial = now;
         }
     }
 
@@ -80,6 +75,7 @@ public:
             float hz = 132.0f, level = 0.31f;
             switch (step.surface) {
                 case StepSurface::stone: frames = 1344; hz = 160; level = 0.46f; break;
+                case StepSurface::ground: frames = 1536; hz = 138; level = 0.4f; break;
                 case StepSurface::wood: frames = 1632; hz = 124; level = 0.39f; break;
                 case StepSurface::snow: frames = 1920; hz = 96; level = 0.31f; break;
                 case StepSurface::takeoff: frames = 2304; hz = 104; level = 0.37f; break;

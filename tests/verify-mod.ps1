@@ -34,21 +34,6 @@ foreach ($case in @(@(201000,0),@(201107,0),@(201110,-1),@(201200,-1),@(213100,-
     if ($movement.Invoke($null,@([long]$case[0])) -ne $case[1]) { throw 'Movement mapping mismatch' }
 }
 $cadenceType = $a.GetType('SlowWalkCadence')
-$gateType=$a.GetType('WalkStickGate')
-$gate=[Activator]::CreateInstance($gateType)
-$gateUpdate=$gateType.GetMethod('Update',36)
-foreach ($case in @(@(0.03,$false),@(0.12,$false),@(0.13,$true),@(0.10,$true),@(0.84,$true),@(0.92,$true),@(0.97,$false),@(0.91,$false),@(0.86,$true),@(0.07,$false))) {
-    if($gateUpdate.Invoke($gate,@([double]$case[0])) -ne $case[1]) { throw 'Stick hysteresis mismatch' }
-}
-foreach ($speed in @(0.0, 0.6)) {
-    $cadence = [Activator]::CreateInstance($cadenceType)
-    $update = $cadenceType.GetMethod('Update',36)
-    $steps = 0
-    for ($ms=0; $ms -le 2000; $ms+=25) {
-        if ($update.Invoke($cadence,@([single]($speed*$ms/1000),[single]0,[single]0,[long]$ms))) {++$steps}
-    }
-    if (($speed -eq 0.6 -and $steps -ne 3) -or ($speed -ne 0.6 -and $steps -ne 0)) { throw 'Slow walk cadence mismatch' }
-}
 $testType = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($installer)).GetType('DualSenseSfxHaptics.ModInstall')
 $mod = $testType.GetConstructors(36)[0].Invoke(@([string]$game,[string]$payload))
 $install = $testType.GetMethod('Install',36)

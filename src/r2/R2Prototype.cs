@@ -16,7 +16,6 @@ sealed class Equipment : IDisposable
     readonly long root;
     readonly long worldRoot;
     readonly byte[] bytes = new byte[8];
-    readonly byte[] positionBytes = new byte[12];
 
     public Equipment(Process game)
     {
@@ -62,20 +61,6 @@ sealed class Equipment : IDisposable
         return Read(wolf + 0x1ff8, 8);
     }
 
-    public bool Position(out float x, out float y, out float z)
-    {
-        x = y = z = 0;
-        long physics = Read(Modules() + 0x68, 8);
-        IntPtr count;
-        if (physics < 65536 || handle.IsInvalid ||
-            !ReadProcessMemory(handle, new IntPtr(physics + 0x80), positionBytes, new IntPtr(12), out count) ||
-            count.ToInt64() != 12) return false;
-        x = BitConverter.ToSingle(positionBytes, 0);
-        y = BitConverter.ToSingle(positionBytes, 4);
-        z = BitConverter.ToSingle(positionBytes, 8);
-        return (Math.Abs(x) < 100000 && Math.Abs(y) < 100000 && Math.Abs(z) < 100000);
-    }
-
     public long Animation()
     {
         long timeAct = Read(Modules() + 0x10, 8);
@@ -106,11 +91,9 @@ static class Prosthetics
 
 sealed class MovementFeedback : IDisposable
 {
-    readonly EventWaitHandle[] signals = new EventWaitHandle[5];
+    readonly EventWaitHandle[] signals = new EventWaitHandle[4];
     long previous = -1;
     long lastWall = -1000;
-    readonly SlowWalkCadence walk = new SlowWalkCadence();
-    readonly WalkStickGate stick = new WalkStickGate();
 
     internal MovementFeedback(int pid)
     {
@@ -129,7 +112,7 @@ sealed class MovementFeedback : IDisposable
         return -1;
     }
 
-    internal void Update(long animation, long now, Equipment equipment, double stickRadius)
+    internal void Update(long animation, long now)
     {
         int current = Classify(animation);
         if (current >= 0 && current != Classify(previous) && signals[current] != null &&
@@ -139,74 +122,12 @@ sealed class MovementFeedback : IDisposable
             if (current == 3) lastWall = now;
         }
         previous = animation;
-        bool walkingInput = stick.Update(stickRadius);
-        if (signals[4] != null)
-        {
-            float x, y, z;
-            if (walkingInput && (animation == 790010 || animation >= 0 && animation < 500) &&
-                equipment.Position(out x, out y, out z))
-            {
-                if (walk.Update(x, y, z, now)) signals[4].Set();
-            }
-            else walk.Reset();
-        }
     }
 
     public void Dispose()
     {
         foreach (var signal in signals)
             if (signal != null) signal.Dispose();
-    }
-}
-
-sealed class WalkStickGate
-{
-    bool walking;
-
-    internal bool Update(double radius)
-    {
-        // Hysteresis filters drift near centre and fluctuations near the run boundary.
-        walking = walking ? radius >= 0.08 && radius <= 0.94 : radius >= 0.13 && radius <= 0.88;
-        return walking;
-    }
-}
-
-sealed class SlowWalkCadence
-{
-    float x, y, z;
-    long sampled = -1, moved = -1000, pulsed = -1000;
-    double distance;
-
-    internal void Reset()
-    {
-        sampled = -1;
-        distance = 0;
-    }
-
-    internal bool Update(float nextX, float nextY, float nextZ, long now)
-    {
-        double dx = nextX - x, dz = nextZ - z;
-        double horizontal = Math.Sqrt(dx * dx + dz * dz);
-        double vertical = Math.Abs(nextY - y);
-        long interval = sampled < 0 ? 0 : now - sampled;
-        x = nextX; y = nextY; z = nextZ; sampled = now;
-        if (interval <= 0 || interval > 220 || horizontal > 0.55)
-        {
-            distance = 0;
-            return false;
-        }
-        if (vertical > Math.Max(0.07, 1.1 * horizontal)) return false;
-        if (horizontal < 0.08 * interval / 1000.0)
-        {
-            if (now - moved > 170) distance = 0;
-            return false;
-        }
-        moved = now;
-        distance += horizontal;
-        if (distance < 0.32 || now - pulsed < 300) return false;
-        distance = 0;
-        pulsed = now;
-        return true;
     }
 }
 
@@ -248,15 +169,11 @@ sealed class Trigger : IDisposable
     [DllImport("SDL3")] static extern void SDL_hid_free_enumeration(IntPtr list);
     [DllImport("SDL3")] static extern IntPtr SDL_hid_open_path(IntPtr path);
     [DllImport("SDL3")] static extern int SDL_hid_write(IntPtr device, byte[] data, UIntPtr size);
-    [DllImport("SDL3")] static extern int SDL_hid_read_timeout(IntPtr device, byte[] data, UIntPtr size, int timeout);
     [DllImport("SDL3")] static extern int SDL_hid_close(IntPtr device);
     IntPtr device;
     int applied = -1;
     HookEffect appliedPull;
     readonly Stopwatch retry = new Stopwatch();
-    readonly byte[] input = new byte[64];
-    long lastStickReport = -1000;
-    double stickRadius;
 
     public Trigger()
     {
@@ -312,22 +229,6 @@ sealed class Trigger : IDisposable
         b[offset + 1] = (byte)mask; b[offset + 2] = (byte)(mask >> 8);
         Array.Copy(BitConverter.GetBytes(forces), 0, b, offset + 3, 4);
     }
-    internal double ReadStick(long now)
-    {
-        if (device == IntPtr.Zero) return -1;
-        for (int read = 0; read < 64; ++read)
-        {
-            int size = SDL_hid_read_timeout(device, input, (UIntPtr)input.Length, 0);
-            if (size < 0) return -1;
-            if (size == 0) break;
-            if (size < 64 || input[0] != 1) continue;
-            int x = input[1] - 128, y = input[2] - 128;
-            stickRadius = Math.Sqrt(x * x + y * y) / 127.0;
-            lastStickReport = now;
-        }
-        return now - lastStickReport <= 150 ? stickRadius : -1;
-    }
-
     public void Apply(int profile, HookEffect pull = HookEffect.Off)
     {
         if (device == IntPtr.Zero)
@@ -354,7 +255,6 @@ sealed class Trigger : IDisposable
             SekiroDualSense.Log("USB write failed; reconnecting");
             SDL_hid_close(device);
             device = IntPtr.Zero;
-            lastStickReport = -1000;
             applied = -1;
             retry.Restart();
         }
@@ -430,8 +330,7 @@ static class SekiroDualSense
             bool playing = active && player > 0;
             bool ready = marker.Visible(playing ? window : IntPtr.Zero, now);
             long animation = playing ? equipment.Animation() : -1;
-            double stickRadius = output.ReadStick(now);
-            movement.Update(animation, now, equipment, playing ? stickRadius : -1);
+            movement.Update(animation, now);
             HookEffect pull = grapple.Update(animation, now, ready);
             output.Apply(profile, pull);
             Thread.Sleep(25);

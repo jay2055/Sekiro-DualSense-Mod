@@ -17,13 +17,14 @@ static Buffer render_pair(StepSurface first, StepSurface second, unsigned delay,
 }
 
 int main() {
-    for (auto surface : {StepSurface::stone, StepSurface::wood, StepSurface::snow}) {
+    for (auto surface : {StepSurface::stone, StepSurface::ground, StepSurface::wood, StepSurface::snow}) {
         auto material = render_pair(surface, StepSurface::none, 600);
         if (material != render_pair(surface, StepSurface::common, 600)) return 1;
         if (render_pair(StepSurface::none, surface, 600) !=
             render_pair(StepSurface::common, surface, 600)) return 2;
         if (*std::max_element(material.begin(), material.end()) < 0.01f) return 3;
         if (material == render_pair(surface, surface, 1200)) return 4;
+        if (material != render_pair(surface, StepSurface::common, 4800)) return 12;
     }
     auto generic = render_pair(StepSurface::common, StepSurface::none, 600);
     if (std::any_of(generic.begin(), generic.begin()+1680, [](float v){ return v != 0; })) return 5;
@@ -50,20 +51,9 @@ int main() {
     if (takeoff == stomp || stomp == landing || takeoff == landing) return 10;
     auto wall = render_pair(StepSurface::wall, StepSurface::none, 0);
     if (wall == stomp || wall == landing) return 11;
-    Footsteps fallback;
-    Buffer fallbackL{}, fallbackR{};
-    fallback.fallback(0.3f);
-    fallback.submit(StepSurface::stone, 0.3f);
-    fallback.mix(fallbackL.data(), fallbackR.data(), 6000);
-    if (fallbackL != render_pair(StepSurface::common, StepSurface::none, 0, 0.3f * 1.5f)) return 12;
-    Footsteps audioFirst;
-    fallbackL.fill(0); fallbackR.fill(0);
-    audioFirst.submit(StepSurface::stone, 0.3f);
-    audioFirst.fallback(0.3f);
-    audioFirst.mix(fallbackL.data(), fallbackR.data(), 6000);
-    if (fallbackL != render_pair(StepSurface::stone, StepSurface::none, 0)) return 13;
-    audioFirst.mix(fallbackL.data(), fallbackR.data(), 6000);
-    if (!audioFirst.fallback(0.3f)) return 14;
+    for (int id : {553, 554, 555, 556})
+        if (step_surface(id) != StepSurface::ground) return 13;
+    if (step_surface(67) != StepSurface::none) return 14;
     std::puts("Material, pairing, stereo, movement and mute checks passed.");
     return 0;
 }

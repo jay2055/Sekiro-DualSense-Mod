@@ -21,5 +21,5 @@ try {
     }
     Copy-Item -LiteralPath 'README.md','QUICKSTART.md' -Destination $stage
     $files = Get-ChildItem -LiteralPath $stage | Where-Object Extension -ne '.pdb'
-    Compress-Archive -LiteralPath $files.FullName -DestinationPath 'dist/SekiroDualSense-v0.3.5-win-x64.zip' -Force
+    Compress-Archive -LiteralPath $files.FullName -DestinationPath 'dist/SekiroDualSense-v0.3.6-win-x64.zip' -Force
 } finally { Pop-Location }

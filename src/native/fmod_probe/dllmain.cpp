@@ -106,6 +106,7 @@ static const char* sound_meaning(int idx) {
     if (idx == 330 || idx == 331) return "不死斩挥刀";          // 自测：每挥一次刷一次
     if (idx == 641) return "?(曾误归不死斩,已摘除待查)";        // 2026-07-13 清水寺(木头地)测出，用户确认当时是普通挥刀非不死斩技能，先禁震
     if (idx >= 476 && idx <= 486) return "石头脚步";
+    if (idx >= 553 && idx <= 556) return "地面脚步";
     if (idx == 1033 || idx == 1034) return "休息循环音(实测确认,不要震)"; // 2026-07-13 mark 三连确认是坐着休息时的循环环境音，用户反馈无心跳感，不加
     if (idx >= 1028 && idx <= 1030) return "首次坐佛候选(测试中)"; // 2026-07-13 只在"第一次坐佛"那次窗口出现，测试是否该震
     if (idx >= 401 && idx <= 402) return "水月反击(识破)";      // 2026-07-16 mark 打点两次确认(Δ15ms/453ms)
@@ -803,19 +804,14 @@ static std::atomic<unsigned> g_starveCalls{0};   // 整次 pull 全程没读到�
 static std::atomic<unsigned> g_starveSamples{0}; // 单个采样点没读到数据(局部欠载，got仍可能是1)
 static std::atomic<unsigned> g_pullCalls{0};
 static Footsteps g_steps; // protected by g_ringLock
-static HANDLE g_movementEvents[5]{};
+static HANDLE g_movementEvents[4]{};
 static float g_movementGain = 0.0f;
-static unsigned g_slowWalkCandidates = 0, g_slowWalkPulses = 0;
 
 static void poll_movement(Footsteps& steps) {
     constexpr StepSurface types[] = {StepSurface::takeoff, StepSurface::stomp, StepSurface::landing, StepSurface::wall};
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 4; ++i) {
         if (!g_movementEvents[i] || WaitForSingleObject(g_movementEvents[i], 0) != WAIT_OBJECT_0) continue;
-        if (i == 4) {
-            ++g_slowWalkCandidates;
-            if (steps.fallback(g_movementGain)) ++g_slowWalkPulses;
-        }
-        else steps.submit(types[i], g_movementGain);
+        steps.submit(types[i], g_movementGain);
     }
 }
 
@@ -876,9 +872,6 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
     }
     unsigned calls = g_pullCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (calls % 200 == 0) { // 攒够约 200 次 pull（低延迟设备下大约 1-2 秒）汇总一次
-        if (g_slowWalkCandidates)
-            logf("SLOWWALK: candidates=%u pulses=%u", g_slowWalkCandidates, g_slowWalkPulses);
-        g_slowWalkCandidates = g_slowWalkPulses = 0;
         logf("PULLSTAT: calls=%u trims=%u trimFrames=%llu starveCalls=%u starveSamples=%u avail=%u n=%d",
              calls, g_trimEvents.load(), g_trimFramesTotal.load(), g_starveCalls.load(), g_starveSamples.load(), avail, n);
     }
@@ -1485,7 +1478,7 @@ extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, 
         load_config_once();
         if (g_cfg.enabled && g_cfg.footstepGain > 0.0f) {
             g_movementGain = g_cfg.footstepGain * g_cfg.defaultGain;
-            for (unsigned i = 0; i < 5; ++i) {
+            for (unsigned i = 0; i < 4; ++i) {
                 std::wstring name = L"Local\\SekiroDualSense-Movement-" +
                     std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(i);
                 g_movementEvents[i] = CreateEventW(nullptr, FALSE, FALSE, name.c_str());
