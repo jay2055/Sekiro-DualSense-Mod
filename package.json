@@ -1,10 +1,10 @@
 {
-  "name": "dualsense-vibration-tool",
+  "name": "sekiro-dualsense-mod",
   "version": "1.0.0",
-  "description": "Sony DualSense 5 手柄震动辅助工具 - 用于游戏增强和自定义震动效果",
+  "description": "Sekiro PC mod with DualSense adaptive triggers, footsteps, and audio haptics",
   "main": "src/main/main.js",
   "homepage": "./",
-  "author": "Your Name",
+  "author": "jay2055",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -43,7 +43,7 @@
   },
   "build": {
     "appId": "com.dualsense.vibration",
-    "productName": "DualSense 震动工具",
+    "productName": "Sekiro DualSense Mod",
     "files": [
       "build/**/*",
       "src/main/**/*",

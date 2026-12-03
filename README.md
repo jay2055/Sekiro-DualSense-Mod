@@ -1,6 +1,8 @@
 # Sekiro DualSense Mod
 
-为 PC《只狼：影逝二度》提供自适应扳机、脚步与战斗音效触觉。安装一次后随游戏启动。此版本由 jay2055 在 Sonny-lyc 的 DualSense 音效触觉工具上开发，沿用 wanshuai12138 贡献的逐音效触觉引擎。
+为 PC《只狼：影逝二度》提供 DualSense 自适应扳机、脚步反馈和战斗音效触觉。安装一次后随游戏启动。此版本由 jay2055 在 Sonny-lyc 的 DualSense 音效触觉工具上开发，沿用 wanshuai12138 贡献的逐音效触觉引擎。
+
+[下载最新版本（v0.3.6）](https://github.com/jay2055/Sekiro-Dualsense-mod/releases/latest) · [安装与使用](QUICKSTART.md)
 
 ## 手柄反馈
 
@@ -37,3 +39,7 @@ Windows x64，Steam 版《只狼》1.06，标准 DualSense 通过 USB 连接。�
 - [wanshuai12138 的音效引擎](https://github.com/wanshuai12138/dualsense-sfx-haptics) 提供逐通道 DSP、触觉整形及空间化。
 - 忍具装备与背包布局参考 [sekiro-battle-instinct](https://github.com/dec32/sekiro-battle-instinct) 和 [sekiro 库的数据结构](https://docs.rs/sekiro/0.14.0/src/sekiro/sprj/player_game_data.rs.html)。手柄输出格式参考 [SDL 的 DualSense 实现](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_ps5.c)。
 - 可选 Mod Engine 和 PS5 图标的作者、来源及分发说明见[第三方说明](assets/iconmod/CREDITS.txt)。《只狼》及其素材版权属于其权利人。
+
+## 许可
+
+本项目基于上游 README 所声明的 MIT 许可发布。具体许可文本和代码来源说明见 [LICENSE](LICENSE)；可选图标模组及其他第三方组件仍按各自的许可和分发说明处理。
