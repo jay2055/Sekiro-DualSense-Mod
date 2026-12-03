@@ -190,20 +190,23 @@ sealed class Trigger : IDisposable
             if (retry.IsRunning && retry.ElapsedMilliseconds < 1500) return;
             retry.Restart();
             if (!Connect()) return;
-            Console.WriteLine("USB DualSense 已连接");
+            SekiroDualSense.Log("USB DualSense connected");
         }
-        int refresh = pull == HookEffect.Off ? 1000 : 100;
+        // Steam Input may refresh its own output reports while the pad is in use.
+        int refresh = profile != 0 || pull != HookEffect.Off ? 25 : 1000;
         if (profile == applied && appliedPull == pull && retry.ElapsedMilliseconds < refresh) return;
         byte[] report = Report(profile, pull);
         if (SDL_hid_write(device, report, (UIntPtr)report.Length) >= report.Length)
         {
+            if (profile != applied || pull != appliedPull)
+                SekiroDualSense.Log("USB report accepted: R2=" + profile + ", L2=" + pull);
             applied = profile;
             appliedPull = pull;
             retry.Restart();
         }
         else
         {
-            Console.WriteLine("USB 写入失败，等待重连");
+            SekiroDualSense.Log("USB write failed; reconnecting");
             SDL_hid_close(device);
             device = IntPtr.Zero;
             applied = -1;
@@ -221,7 +224,13 @@ sealed class Trigger : IDisposable
 
 static class SekiroDualSense
 {
-
+    static readonly string LogPath = Path.Combine(Path.GetTempPath(), "sekiro-dualsense.log");
+    internal static void Log(string message)
+    {
+        try { File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff ") + message + Environment.NewLine); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern bool SetProcessDPIAware();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
@@ -236,6 +245,7 @@ static class SekiroDualSense
             if (!first) return 0;
             using (var game = Process.GetProcessById(pid))
             {
+                Log("Attached to game PID " + pid);
                 if (!game.ProcessName.Equals("sekiro", StringComparison.OrdinalIgnoreCase) ||
                     game.MainModule.FileVersionInfo.FileVersion != "1.6.0.0") return 2;
                 using (var output = new Trigger())
@@ -250,7 +260,8 @@ static class SekiroDualSense
         long owner = -1;
         var clock = Stopwatch.StartNew();
         var grapple = new GrapplePulse();
-        HookEffect previousPull = HookEffect.Off;
+        bool? previousActive = null;
+        long previousItem = -1;
         while (!game.HasExited)
         {
             long player;
@@ -260,15 +271,18 @@ static class SekiroDualSense
             IntPtr window = GetForegroundWindow();
             GetWindowThreadProcessId(window, out foreground);
             bool active = foreground == equipment.Pid;
+            if (active != previousActive)
+            {
+                Log(active ? "Game gained focus" : "Game lost focus");
+                previousActive = active;
+            }
+            if (item != previousItem) Log("Equipped param: " + item);
+            previousItem = item;
             int profile = active ? Prosthetics.Profile(item) : 0;
             long now = clock.ElapsedMilliseconds;
             bool playing = active && player > 0;
             bool ready = marker.Visible(playing ? window : IntPtr.Zero, now);
             HookEffect pull = grapple.Update(playing ? equipment.Animation() : -1, now, ready);
-            if (pull == HookEffect.Ready && previousPull != pull) Console.WriteLine("L2 绿点可钩");
-            if (pull != previousPull && (pull == HookEffect.Launch || pull == HookEffect.Catch))
-                Console.WriteLine(pull == HookEffect.Launch ? "L2 发射" : "L2 钩住");
-            previousPull = pull;
             output.Apply(profile, pull);
             Thread.Sleep(25);
         }
@@ -276,6 +290,6 @@ static class SekiroDualSense
     static int Main(string[] args)
     {
         try { return Run(args); }
-        catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+        catch (Exception e) { Log(e.ToString()); return 1; }
     }
 }

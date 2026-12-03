@@ -20,7 +20,7 @@ set_target_properties(fmodex64 PROPERTIES
     PREFIX "")
 
 # WASAPI 触觉输出需要的库
-target_link_libraries(fmodex64 PRIVATE ole32 avrt)
+target_link_libraries(fmodex64 PRIVATE ole32 oleaut32 uuid avrt)
 target_link_libraries(ds_speaker_beep PRIVATE ole32 avrt)
 target_link_libraries(pulse_test PRIVATE ole32 avrt)
 

@@ -71,7 +71,7 @@ public:
                 float age = static_cast<float>(t - step.start);
                 float attack = age < 96 ? age / 96 : 1.0f;
                 float tail = 1.0f - age / frames;
-                mono[t - now] += step.gain * level * attack * tail * tail *
+                mono[t - now] += 2.5f * step.gain * level * attack * tail * tail *
                                  sinf(age * hz * (6.2831853f / 48000.0f));
             }
             mixed |= from < until;
