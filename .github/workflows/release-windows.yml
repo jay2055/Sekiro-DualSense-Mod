@@ -37,7 +37,9 @@ jobs:
           gh release upload $env:RELEASE_TAG $file.FullName --repo $env:RELEASE_REPOSITORY
           if ($LASTEXITCODE) { throw 'Upload failed' }
           $digest = 'sha256:' + (Get-FileHash $file.FullName).Hash.ToLowerInvariant()
-          $release = gh api "repos/$env:RELEASE_REPOSITORY/releases/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          # Draft releases are available by ID before their public tag resolves.
+          $releases = gh api "repos/$env:RELEASE_REPOSITORY/releases" | ConvertFrom-Json
+          $release = $releases | Where-Object { $_.draft -and $_.tag_name -eq $env:RELEASE_TAG } | Select-Object -First 1
           $asset = $release.assets | Where-Object name -eq $file.Name | Select-Object -First 1
           if ($LASTEXITCODE -or $asset.state -ne 'uploaded' -or $asset.size -ne $file.Length -or $asset.digest -ne $digest) {
             throw 'Release asset verification failed'
