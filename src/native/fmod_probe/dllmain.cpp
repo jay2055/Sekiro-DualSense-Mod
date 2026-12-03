@@ -803,6 +803,16 @@ static std::atomic<unsigned> g_starveCalls{0};   // 整次 pull 全程没读到�
 static std::atomic<unsigned> g_starveSamples{0}; // 单个采样点没读到数据(局部欠载，got仍可能是1)
 static std::atomic<unsigned> g_pullCalls{0};
 static Footsteps g_steps; // protected by g_ringLock
+static HANDLE g_movementEvents[3]{};
+static float g_movementGain = 0.0f;
+
+static void poll_movement(Footsteps& steps) {
+    constexpr StepSurface types[] = {StepSurface::takeoff, StepSurface::stomp, StepSurface::landing};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (g_movementEvents[i] && WaitForSingleObject(g_movementEvents[i], 0) == WAIT_OBJECT_0)
+            steps.submit(types[i], g_movementGain);
+    }
+}
 
 // 由 haptic_out 渲染线程调用：从环形缓冲连续读 n 个单声道样本
 extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
@@ -814,7 +824,9 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
     {
         std::lock_guard<std::mutex> lock(g_ringLock);
         memset(outL, 0, sizeof(float) * n);
-        got = g_steps.mix(outL, n) ? 1 : 0;
+        memset(outR, 0, sizeof(float) * n);
+        poll_movement(g_steps);
+        got = g_steps.mix(outL, outR, n) ? 1 : 0;
         unsigned wr = g_wr.load(std::memory_order_acquire);
         unsigned rd = g_rd.load(std::memory_order_relaxed);
         avail = wr - rd;
@@ -829,7 +841,7 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
             rd = newRd;
         }
         for (int i = 0; i < n; ++i) {
-            float vl = outL[i], vr = outL[i];
+            float vl = outL[i], vr = outR[i];
             if (rd != wr) {
                 unsigned pos = rd & RMASK;
                 vl += g_ringL[pos] + g_ringGatedL[pos] * gate;
@@ -1459,8 +1471,21 @@ extern "C" FMOD_RESULT getSubSoundC_detour(void* self, int index, void** subsoun
 }
 
 extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, int paused, void** channel) {
-    start_trigger_worker();
     ensure_init();
+    static std::once_flag movementOnce;
+    std::call_once(movementOnce, [] {
+        load_config_once();
+        if (g_cfg.enabled && g_cfg.footstepGain > 0.0f) {
+            g_movementGain = g_cfg.footstepGain * g_cfg.defaultGain;
+            for (unsigned i = 0; i < 3; ++i) {
+                std::wstring name = L"Local\\SekiroDualSense-Movement-" +
+                    std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(i);
+                g_movementEvents[i] = CreateEventW(nullptr, FALSE, FALSE, name.c_str());
+            }
+            ensure_haptic();
+        }
+        start_trigger_worker();
+    });
     std::string bank = lookup_bank(sound);
     char subname[256] = "";
     if (g_getName && sound) {

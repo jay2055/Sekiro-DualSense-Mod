@@ -29,6 +29,10 @@ $g = [Activator]::CreateInstance($a.GetType('GrapplePulse'))
 foreach ($case in @(@(790010,0,$true,'Ready'),@(790010,50,$false,'Off'),@(202000,100,$true,'Launch'),@(202012,620,$false,'Catch'),@(202012,1200,$false,'Catch'),@(-1,1300,$false,'Off'))) {
     if ($g.Update($case[0],$case[1],$case[2]).ToString() -ne $case[3]) { throw 'L2 regression' }
 }
+$movement = $a.GetType('MovementFeedback').GetMethod('Classify',40)
+foreach ($case in @(@(201000,0),@(201107,0),@(201110,-1),@(201200,-1),@(213100,-1),@(213115,1),@(201055,2),@(201147,2),@(202110,-1))) {
+    if ($movement.Invoke($null,@([long]$case[0])) -ne $case[1]) { throw 'Movement mapping mismatch' }
+}
 $testType = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($installer)).GetType('DualSenseSfxHaptics.ModInstall')
 $mod = $testType.GetConstructors(36)[0].Invoke(@([string]$game,[string]$payload))
 $install = $testType.GetMethod('Install',36)

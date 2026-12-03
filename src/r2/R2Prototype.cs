@@ -85,6 +85,42 @@ static class Prosthetics
     }
 }
 
+sealed class MovementFeedback : IDisposable
+{
+    readonly EventWaitHandle[] signals = new EventWaitHandle[3];
+    long previous = -1;
+
+    internal MovementFeedback(int pid)
+    {
+        for (int i = 0; i < signals.Length; i++)
+            EventWaitHandle.TryOpenExisting(@"Local\SekiroDualSense-Movement-" + pid + "-" + i, out signals[i]);
+    }
+
+    internal static int Classify(long animation)
+    {
+        if ((animation >= 201000 && animation <= 201009) ||
+            (animation >= 201100 && animation <= 201109)) return 0;
+        if (animation == 213115) return 1;
+        if ((animation >= 201040 && animation <= 201059) ||
+            (animation >= 201140 && animation <= 201159)) return 2;
+        return -1;
+    }
+
+    internal void Update(long animation)
+    {
+        int current = Classify(animation);
+        if (current >= 0 && current != Classify(previous) && signals[current] != null)
+            signals[current].Set();
+        previous = animation;
+    }
+
+    public void Dispose()
+    {
+        foreach (var signal in signals)
+            if (signal != null) signal.Dispose();
+    }
+}
+
 sealed class GrapplePulse
 {
     long until;
@@ -250,12 +286,13 @@ static class SekiroDualSense
                     game.MainModule.FileVersionInfo.FileVersion != "1.6.0.0") return 2;
                 using (var output = new Trigger())
                 using (var equipment = new Equipment(game))
-                using (var marker = new GrappleMarker()) Follow(game, equipment, output, marker);
+                using (var marker = new GrappleMarker())
+                using (var movement = new MovementFeedback(pid)) Follow(game, equipment, output, marker, movement);
             }
         }
         return 0;
     }
-    static void Follow(Process game, Equipment equipment, Trigger output, GrappleMarker marker)
+    static void Follow(Process game, Equipment equipment, Trigger output, GrappleMarker marker, MovementFeedback movement)
     {
         long owner = -1;
         var clock = Stopwatch.StartNew();
@@ -282,7 +319,9 @@ static class SekiroDualSense
             long now = clock.ElapsedMilliseconds;
             bool playing = active && player > 0;
             bool ready = marker.Visible(playing ? window : IntPtr.Zero, now);
-            HookEffect pull = grapple.Update(playing ? equipment.Animation() : -1, now, ready);
+            long animation = playing ? equipment.Animation() : -1;
+            movement.Update(animation);
+            HookEffect pull = grapple.Update(animation, now, ready);
             output.Apply(profile, pull);
             Thread.Sleep(25);
         }

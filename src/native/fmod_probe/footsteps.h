@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstdint>
 
-enum class StepSurface { none, common, stone, wood, snow };
+enum class StepSurface { none, common, stone, wood, snow, takeoff, stomp, landing };
 
 inline StepSurface step_surface(int idx) {
     if (idx >= 60 && idx <= 64) return StepSurface::common;
@@ -20,9 +20,11 @@ class Footsteps {
         uint64_t arrival = 0, start = 0;
         float gain = 0;
         bool paired = false;
+        bool left = false;
     };
     Step slots[16]{};
     uint64_t now = 0;
+    bool nextLeft = true;
 
 public:
     void submit(StepSurface surface, float gain) {
@@ -32,7 +34,8 @@ public:
         for (Step& step : slots) {
             if (step.surface == StepSurface::none) {
                 if (!freeSlot) freeSlot = &step;
-            } else if (!step.paired && now - step.arrival <= pairFrames &&
+            } else if (!step.paired && surface <= StepSurface::snow && step.surface <= StepSurface::snow &&
+                       now - step.arrival <= pairFrames &&
                        (surface == StepSurface::common) != (step.surface == StepSurface::common) &&
                        (!partner || step.arrival < partner->arrival)) {
                 partner = &step;
@@ -46,22 +49,25 @@ public:
                 partner->start = now;
             }
         } else if (freeSlot) {
-            *freeSlot = {surface, now, now + (surface == StepSurface::common ? pairFrames : 0), gain, false};
+            *freeSlot = {surface, now, now + (surface == StepSurface::common ? pairFrames : 0), gain, false, nextLeft};
+            if (surface <= StepSurface::snow) nextLeft = !nextLeft;
         }
     }
 
-    // Add each voice to a zeroed mono buffer before the existing stereo limiter.
-    bool mix(float* mono, unsigned count) {
+    bool mix(float* left, float* right, unsigned count) {
         const uint64_t end = now + count;
         bool mixed = false;
         for (Step& step : slots) {
             if (step.surface == StepSurface::none) continue;
-            unsigned frames = 1920;
-            float hz = 85.0f, level = 0.23f;
+            unsigned frames = 1440;
+            float hz = 132.0f, level = 0.31f;
             switch (step.surface) {
-                case StepSurface::stone: frames = 1824; hz = 115; level = 0.32f; break;
-                case StepSurface::wood: frames = 2496; hz = 78; level = 0.27f; break;
-                case StepSurface::snow: frames = 2880; hz = 57; level = 0.18f; break;
+                case StepSurface::stone: frames = 1344; hz = 160; level = 0.46f; break;
+                case StepSurface::wood: frames = 1632; hz = 124; level = 0.39f; break;
+                case StepSurface::snow: frames = 1920; hz = 96; level = 0.31f; break;
+                case StepSurface::takeoff: frames = 2304; hz = 104; level = 0.37f; break;
+                case StepSurface::stomp: frames = 3456; hz = 118; level = 0.62f; break;
+                case StepSurface::landing: frames = 3840; hz = 73; level = 0.54f; break;
                 default: break;
             }
             const uint64_t finish = step.start + frames;
@@ -69,10 +75,14 @@ public:
             const uint64_t until = end < finish ? end : finish;
             for (uint64_t t = from; t < until; ++t) {
                 float age = static_cast<float>(t - step.start);
-                float attack = age < 96 ? age / 96 : 1.0f;
+                float attack = age < 48 ? age / 48 : 1.0f;
                 float tail = 1.0f - age / frames;
-                mono[t - now] += 2.5f * step.gain * level * attack * tail * tail *
-                                 sinf(age * hz * (6.2831853f / 48000.0f));
+                float phase = age * hz * (6.2831853f / 48000.0f);
+                float value = 3.2f * step.gain * level * attack * tail * tail *
+                    (sinf(phase) + 0.25f * tail * sinf(2.0f * phase));
+                bool foot = step.surface <= StepSurface::snow;
+                left[t - now] += value * (foot && !step.left ? 0.14f : 1.0f);
+                right[t - now] += value * (foot && step.left ? 0.14f : 1.0f);
             }
             mixed |= from < until;
             if (end >= finish) step = {};

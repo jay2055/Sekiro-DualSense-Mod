@@ -133,7 +133,7 @@ public class MainForm : Form
         mp.Controls.Add(btnUninstallIconMod);
         y += 90;
 
-        var footsteps = MakePanel("脚步力度（下次启动游戏生效）", x, y, w, 66);
+        var footsteps = MakePanel("脚步与跳跃力度（下次启动游戏生效）", x, y, w, 66);
         Controls.Add(footsteps);
         var strength = new TrackBar { Minimum = 0, Maximum = 100, TickFrequency = 10,
             Location = new Point(12, 25), Size = new Size(350, 35) };

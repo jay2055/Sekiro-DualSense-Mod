@@ -8,11 +8,11 @@ using Buffer = std::array<float, 6000>;
 
 static Buffer render_pair(StepSurface first, StepSurface second, unsigned delay) {
     Footsteps steps;
-    Buffer out{};
+    Buffer out{}, right{};
     steps.submit(first, 0.3f);
-    steps.mix(out.data(), delay);
+    steps.mix(out.data(), right.data(), delay);
     steps.submit(second, 0.3f);
-    steps.mix(out.data() + delay, static_cast<unsigned>(out.size()) - delay);
+    steps.mix(out.data() + delay, right.data() + delay, static_cast<unsigned>(out.size()) - delay);
     return out;
 }
 
@@ -29,11 +29,25 @@ int main() {
     if (std::any_of(generic.begin(), generic.begin()+1680, [](float v){ return v != 0; })) return 5;
     if (*std::max_element(generic.begin(), generic.end()) < 0.01f) return 6;
     Footsteps muted;
-    Buffer campfire{};
+    Buffer campfire{}, right{};
     campfire.fill(0.12f);
     auto before = campfire;
     muted.submit(StepSurface::wood, 0);
-    if (muted.mix(campfire.data(), static_cast<unsigned>(campfire.size())) || campfire != before) return 7;
-    std::puts("Footstep material, pairing, cadence and mute checks passed.");
+    if (muted.mix(campfire.data(), right.data(), static_cast<unsigned>(campfire.size())) || campfire != before) return 7;
+    Footsteps stereo;
+    Buffer left{};
+    stereo.submit(StepSurface::stone, 0.3f);
+    stereo.mix(left.data(), right.data(), 3000);
+    stereo.submit(StepSurface::stone, 0.3f);
+    stereo.mix(left.data()+3000, right.data()+3000, 3000);
+    for (size_t i = 0; i < 3000; ++i)
+        if (left[i] != right[i+3000] || right[i] != left[i+3000]) return 8;
+    if (*std::max_element(left.begin(), left.begin()+3000) <
+        5 * *std::max_element(right.begin(), right.begin()+3000)) return 9;
+    auto takeoff = render_pair(StepSurface::takeoff, StepSurface::none, 0);
+    auto stomp = render_pair(StepSurface::stomp, StepSurface::none, 0);
+    auto landing = render_pair(StepSurface::landing, StepSurface::none, 0);
+    if (takeoff == stomp || stomp == landing || takeoff == landing) return 10;
+    std::puts("Material, pairing, stereo, movement and mute checks passed.");
     return 0;
 }
