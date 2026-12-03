@@ -25,7 +25,7 @@ Windows x64，Steam 版《只狼》1.06，标准 DualSense 通过 USB 连接。�
 .\build-mod.ps1
 ```
 
-打包脚本编译 FMOD 代理、扳机后台程序和控制面板，输出到 `dist/SekiroDualSense-v0.3.4-win-x64.zip`。回归检查可使用自己游戏的原版音频引擎和已知上游代理作为只读样本。测试在临时目录建立模拟游戏目录。
+打包脚本编译 FMOD 代理、扳机后台程序和控制面板，输出到 `dist/SekiroDualSense-v0.3.5-win-x64.zip`。回归检查可使用自己游戏的原版音频引擎和已知上游代理作为只读样本。测试在临时目录建立模拟游戏目录。
 
 ```powershell
 .\tests\verify-mod.ps1 -OriginalEngine 'E:\SteamLibrary\steamapps\common\Sekiro\fmodex64_orig.dll'

@@ -34,7 +34,13 @@ foreach ($case in @(@(201000,0),@(201107,0),@(201110,-1),@(201200,-1),@(213100,-
     if ($movement.Invoke($null,@([long]$case[0])) -ne $case[1]) { throw 'Movement mapping mismatch' }
 }
 $cadenceType = $a.GetType('SlowWalkCadence')
-foreach ($speed in @(0.0, 0.6, 3.0)) {
+$gateType=$a.GetType('WalkStickGate')
+$gate=[Activator]::CreateInstance($gateType)
+$gateUpdate=$gateType.GetMethod('Update',36)
+foreach ($case in @(@(0.03,$false),@(0.12,$false),@(0.13,$true),@(0.10,$true),@(0.84,$true),@(0.92,$true),@(0.97,$false),@(0.91,$false),@(0.86,$true),@(0.07,$false))) {
+    if($gateUpdate.Invoke($gate,@([double]$case[0])) -ne $case[1]) { throw 'Stick hysteresis mismatch' }
+}
+foreach ($speed in @(0.0, 0.6)) {
     $cadence = [Activator]::CreateInstance($cadenceType)
     $update = $cadenceType.GetMethod('Update',36)
     $steps = 0

@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>DualSenseSfxHaptics</AssemblyName>
     <Product>DualSense 音效触觉</Product>
-    <Version>0.3.4</Version>
+    <Version>0.3.5</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
