@@ -15,6 +15,7 @@ inline StepSurface step_surface(int idx) {
 // Driven by the 48 kHz haptic render clock. The caller serializes submit and mix.
 class Footsteps {
     static constexpr unsigned pairFrames = 1680; // 35 ms
+    static constexpr unsigned duplicateFrames = 10560; // 220 ms
     struct Step {
         StepSurface surface = StepSurface::none;
         uint64_t arrival = 0, start = 0;
@@ -29,22 +30,16 @@ class Footsteps {
     bool nextLeft = true;
 
 public:
-    void fallback(float gain) {
-        // Slow step candidates arrive from measured movement distance. A recent
-        // sound takes priority, and a nearby late sound belongs to this step.
-        if (sawAudioStep && now - lastAudioStep < 28800) return;
-        submit(StepSurface::common, gain, true);
+    bool fallback(float gain) {
+        if (sawAudioStep && now - lastAudioStep < duplicateFrames) return false;
+        submit(StepSurface::common, gain * 1.5f, true);
+        return true;
     }
 
     void submit(StepSurface surface, float gain, bool estimated = false) {
         if (surface == StepSurface::none || gain <= 0) return;
-        if (surface <= StepSurface::snow) {
-            if (estimated) { sawFallback = true; lastFallback = now; }
-            else {
-                sawAudioStep = true; lastAudioStep = now;
-                if (sawFallback && now - lastFallback < 6720) return;
-            }
-        }
+        const bool foot = surface <= StepSurface::snow;
+        if (foot && !estimated && sawFallback && now - lastFallback < duplicateFrames) return;
         Step* freeSlot = nullptr;
         Step* partner = nullptr;
         for (Step& step : slots) {
@@ -66,7 +61,13 @@ public:
             }
         } else if (freeSlot) {
             *freeSlot = {surface, now, now + (surface == StepSurface::common ? pairFrames : 0), gain, false, nextLeft};
-            if (surface <= StepSurface::snow) nextLeft = !nextLeft;
+            if (foot) nextLeft = !nextLeft;
+        } else {
+            return;
+        }
+        if (foot) {
+            if (estimated) { sawFallback = true; lastFallback = now; }
+            else { sawAudioStep = true; lastAudioStep = now; }
         }
     }
 

@@ -6,12 +6,12 @@
 
 using Buffer = std::array<float, 6000>;
 
-static Buffer render_pair(StepSurface first, StepSurface second, unsigned delay) {
+static Buffer render_pair(StepSurface first, StepSurface second, unsigned delay, float gain = 0.3f) {
     Footsteps steps;
     Buffer out{}, right{};
-    steps.submit(first, 0.3f);
+    steps.submit(first, gain);
     steps.mix(out.data(), right.data(), delay);
-    steps.submit(second, 0.3f);
+    steps.submit(second, gain);
     steps.mix(out.data() + delay, right.data() + delay, static_cast<unsigned>(out.size()) - delay);
     return out;
 }
@@ -55,13 +55,15 @@ int main() {
     fallback.fallback(0.3f);
     fallback.submit(StepSurface::stone, 0.3f);
     fallback.mix(fallbackL.data(), fallbackR.data(), 6000);
-    if (fallbackL != render_pair(StepSurface::common, StepSurface::none, 0)) return 12;
+    if (fallbackL != render_pair(StepSurface::common, StepSurface::none, 0, 0.3f * 1.5f)) return 12;
     Footsteps audioFirst;
     fallbackL.fill(0); fallbackR.fill(0);
     audioFirst.submit(StepSurface::stone, 0.3f);
     audioFirst.fallback(0.3f);
     audioFirst.mix(fallbackL.data(), fallbackR.data(), 6000);
     if (fallbackL != render_pair(StepSurface::stone, StepSurface::none, 0)) return 13;
+    audioFirst.mix(fallbackL.data(), fallbackR.data(), 6000);
+    if (!audioFirst.fallback(0.3f)) return 14;
     std::puts("Material, pairing, stereo, movement and mute checks passed.");
     return 0;
 }

@@ -805,12 +805,16 @@ static std::atomic<unsigned> g_pullCalls{0};
 static Footsteps g_steps; // protected by g_ringLock
 static HANDLE g_movementEvents[5]{};
 static float g_movementGain = 0.0f;
+static unsigned g_slowWalkCandidates = 0, g_slowWalkPulses = 0;
 
 static void poll_movement(Footsteps& steps) {
     constexpr StepSurface types[] = {StepSurface::takeoff, StepSurface::stomp, StepSurface::landing, StepSurface::wall};
     for (unsigned i = 0; i < 5; ++i) {
         if (!g_movementEvents[i] || WaitForSingleObject(g_movementEvents[i], 0) != WAIT_OBJECT_0) continue;
-        if (i == 4) steps.fallback(g_movementGain);
+        if (i == 4) {
+            ++g_slowWalkCandidates;
+            if (steps.fallback(g_movementGain)) ++g_slowWalkPulses;
+        }
         else steps.submit(types[i], g_movementGain);
     }
 }
@@ -872,6 +876,9 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
     }
     unsigned calls = g_pullCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (calls % 200 == 0) { // 攒够约 200 次 pull（低延迟设备下大约 1-2 秒）汇总一次
+        if (g_slowWalkCandidates)
+            logf("SLOWWALK: candidates=%u pulses=%u", g_slowWalkCandidates, g_slowWalkPulses);
+        g_slowWalkCandidates = g_slowWalkPulses = 0;
         logf("PULLSTAT: calls=%u trims=%u trimFrames=%llu starveCalls=%u starveSamples=%u avail=%u n=%d",
              calls, g_trimEvents.load(), g_trimFramesTotal.load(), g_starveCalls.load(), g_starveSamples.load(), avail, n);
     }
