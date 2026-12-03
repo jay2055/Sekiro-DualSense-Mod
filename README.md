@@ -2,7 +2,7 @@
 
 为 PC《只狼：影逝二度》提供 DualSense 自适应扳机、脚步反馈和战斗音效触觉。安装一次后随游戏启动。此版本由 jay2055 在 Sonny-lyc 的 DualSense 音效触觉工具上开发，沿用 wanshuai12138 贡献的逐音效触觉引擎。
 
-[下载最新版本（v0.3.6）](https://github.com/jay2055/Sekiro-Dualsense-mod/releases/latest) · [安装与使用](QUICKSTART.md)
+[下载最新版本（v0.3.6）](https://github.com/jay2055/Sekiro-DualSense-Mod/releases/latest) · [安装与使用](QUICKSTART.md)
 
 ## 手柄反馈
 

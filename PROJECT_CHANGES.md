@@ -1,6 +1,6 @@
 # 上游历史变更记录
 
-> 本文件保留自上游项目，记录的是上游 v0.1/v0.2 阶段的实现，不是本仓库当前版本的功能清单。当前安装说明、支持功能和发布包请看 [README](README.md)、[安装与使用](QUICKSTART.md) 和 [GitHub Releases](https://github.com/jay2055/Sekiro-Dualsense-mod/releases)。
+> 本文件保留自上游项目，记录的是上游 v0.1/v0.2 阶段的实现，不是本仓库当前版本的功能清单。当前安装说明、支持功能和发布包请看 [README](README.md)、[安装与使用](QUICKSTART.md) 和 [GitHub Releases](https://github.com/jay2055/Sekiro-DualSense-Mod/releases)。
 
 # 📋 项目文件变更清单 - v0.2.0 (2026-07-16)
 
