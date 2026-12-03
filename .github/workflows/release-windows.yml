@@ -1,0 +1,45 @@
+name: Build Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft release tag
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build and test
+        shell: pwsh
+        run: ./build-mod.ps1
+      - name: Attach verified archive to draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Invalid tag' }
+          $file = Get-Item "dist/SekiroDualSense-$env:RELEASE_TAG-win-x64.zip"
+          $release = gh release view $env:RELEASE_TAG --repo $env:RELEASE_REPOSITORY --json isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$release.isDraft) { throw 'A draft release is required' }
+          gh release upload $env:RELEASE_TAG $file.FullName --repo $env:RELEASE_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Upload failed' }
+          $digest = 'sha256:' + (Get-FileHash $file.FullName).Hash.ToLowerInvariant()
+          $release = gh api "repos/$env:RELEASE_REPOSITORY/releases/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          $asset = $release.assets | Where-Object name -eq $file.Name | Select-Object -First 1
+          if ($LASTEXITCODE -or $asset.state -ne 'uploaded' -or $asset.size -ne $file.Length -or $asset.digest -ne $digest) {
+            throw 'Release asset verification failed'
+          }
+          Write-Output $digest
