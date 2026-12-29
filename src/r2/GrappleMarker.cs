@@ -25,6 +25,17 @@ sealed class GrappleMarker : IDisposable
         if (now < next) return visible;
         next = now + 65;
         visible = false;
+        try { return visible = Capture(window); }
+        catch (ExternalException) { }
+        catch (ArgumentException) { }
+        // A display-mode switch may invalidate a GDI surface. Keep R2 and item detection running.
+        Dispose();
+        next = now + 300;
+        return false;
+    }
+
+    bool Capture(IntPtr window)
+    {
         Rectangle rect;
         Point origin = Point.Empty;
         if (!GetClientRect(window, out rect) || rect.Height < 200 || rect.Width < 200 ||
@@ -57,7 +68,7 @@ sealed class GrappleMarker : IDisposable
         BitmapData data = frame.LockBits(new Rectangle(0, 0, w, 540), ImageLockMode.ReadOnly, frame.PixelFormat);
         try { Marshal.Copy(data.Scan0, pixels, 0, pixels.Length); }
         finally { frame.UnlockBits(data); }
-        return visible = Detect(pixels, w, 540);
+        return Detect(pixels, w, 540);
     }
 
     static bool Green(byte[] p, int i)

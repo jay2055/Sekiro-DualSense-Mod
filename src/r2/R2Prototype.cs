@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
@@ -9,13 +10,14 @@ using Microsoft.Win32.SafeHandles;
 // Read-only layout reference: dec32/sekiro-battle-instinct, src/game.rs and src/core.rs.
 sealed class Equipment : IDisposable
 {
-    [DllImport("kernel32")] static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32", SetLastError=true)] static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32")] static extern bool ReadProcessMemory(SafeProcessHandle process, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
     public readonly int Pid;
     readonly SafeProcessHandle handle;
     readonly long root;
     readonly long worldRoot;
     readonly byte[] bytes = new byte[8];
+    byte[] inventoryRows = new byte[0];
 
     public Equipment(Process game)
     {
@@ -23,6 +25,7 @@ sealed class Equipment : IDisposable
         root = game.MainModule.BaseAddress.ToInt64() + 0x3D5AAC0;
         worldRoot = game.MainModule.BaseAddress.ToInt64() + 0x3D7A1E0;
         handle = OpenProcess(0x10, false, Pid);
+        if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
     long Read(long addr, int size)
     {
@@ -54,6 +57,38 @@ sealed class Equipment : IDisposable
         return Read(row + 4, 4);
     }
     public void Dispose() { handle.Dispose(); }
+    public long Wolf() { return Read(Read(worldRoot, 8) + 0x88, 8); }
+
+    public long UsingItem(long wolf) { return Read(wolf + 0x11c4, 4); }
+    public long Sen(long player) { return Read(player + 0x7c, 4); }
+
+    // Active normal inventory accessor (Sekiro 1.06). Slots may be empty,
+    // including the slot just vacated by spending the last consumable.
+    public int ResourceCount(long player, int goods)
+    {
+        long inventory = player + 0x3f0;
+        long capacity = Read(inventory + 4, 4);
+        long rows = Read(inventory + 0x40, 8);
+        if (capacity <= 0 || capacity > 8192 || rows < 65536) return -1;
+        int size = (int)capacity * 16;
+        if (inventoryRows.Length != size) inventoryRows = new byte[size];
+        IntPtr count;
+        if (!ReadProcessMemory(handle, new IntPtr(rows), inventoryRows, new IntPtr(size), out count) ||
+            count.ToInt64() != size) return -1;
+        int total = 0;
+        for (int offset = 0; offset < size; offset += 16)
+        {
+            int id = BitConverter.ToInt32(inventoryRows, offset + 4);
+            if (id != (0x40000000 | goods) && !(goods == 1000 && id == (0x40000000 | 1001))) continue;
+            uint entry = BitConverter.ToUInt32(inventoryRows, offset);
+            if (entry == 0 || entry == uint.MaxValue) continue;
+            int qty = BitConverter.ToInt32(inventoryRows, offset + 8);
+            if (qty < 0 || qty > 9999) return -1;
+            total += qty;
+        }
+        return total;
+    }
+
     long Modules()
     {
         long world = Read(worldRoot, 8);
@@ -61,17 +96,222 @@ sealed class Equipment : IDisposable
         return Read(wolf + 0x1ff8, 8);
     }
 
-    public long Animation()
+    readonly byte[] clips = new byte[0xcc];
+    public long Animation(out long recentUse)
     {
+        recentUse = -1;
         long timeAct = Read(Modules() + 0x10, 8);
-        // The Sekiro 1.06 TimeAct queue has ten 0x14-byte records.
-        long next = Read(timeAct + 0xe8, 4);
+        IntPtr count;
+        if (timeAct < 65536 || !ReadProcessMemory(handle, new IntPtr(timeAct + 0x20), clips,
+            new IntPtr(clips.Length), out count) || count.ToInt32() != clips.Length) return -1;
+        int next = BitConverter.ToInt32(clips, 0xc8);
         if (next < 0 || next >= 10) return -1;
-        return Read(timeAct + 0x20 + ((next + 9) % 10) * 0x14, 4);
+        for (int back = 1; back <= 4; ++back) {
+            int pos = ((next + 10 - back) % 10) * 0x14;
+            int id = BitConverter.ToInt32(clips, pos);
+            float elapsed = BitConverter.ToSingle(clips, pos + 8);
+            if (PlayerFeedback.IsUseClip(id) &&
+                elapsed >= 0 && elapsed <= 0.10f) { recentUse = id; break; }
+        }
+        return BitConverter.ToInt32(clips, ((next + 9) % 10) * 0x14);
     }
 }
 
 enum HookEffect { Off, Launch, Catch, Ready }
+
+// Ordinals are shared with action_feedback.h through the named events.
+enum ActionCue { Gourd, Buff, Confetti, Revive, Lightning, LightningEnd, Coin, Coins, Count, None }
+
+sealed class PlayerFeedback : IDisposable
+{
+    readonly EventWaitHandle[] signals = new EventWaitHandle[(int)ActionCue.Count];
+    long owner = -1;
+    const int ReadGraceMs = 125;
+    long lastRevive = -3000, lastReviveOwner = -1, lastCharge = -1;
+    long balance = -1, heldSince = -1, lootUntil = -1, lastCoin = -1000;
+    long lootMissingSince = -1;
+    bool reviving;
+    int pendingItem = -1, pendingResource = -1, lastCount = -1;
+    long pendingUntil, lastCountTime;
+
+    public PlayerFeedback(int pid)
+    {
+        for (int i = 0; i < signals.Length; ++i)
+            EventWaitHandle.TryOpenExisting(@"Local\SekiroDualSense-Item-" + pid + "-" + i, out signals[i]);
+    }
+    public void SetOwner(long wolf)
+    {
+        if (wolf == owner) return;
+        if (lastCharge >= 0) Send(ActionCue.LightningEnd);
+        owner = wolf;
+        reviving = false;
+        lastCharge = -1;
+        ResetLoot();
+        ClearConsumable();
+    }
+    void Send(ActionCue cue)
+    {
+        if (cue != ActionCue.None && signals[(int)cue] != null) signals[(int)cue].Set();
+    }
+    internal static ActionCue AnimationCue(long clip)
+    {
+        switch (clip) {
+            case 110030: case 110031: case 111030: case 111031: case 112050: case 112051:
+            case 210610003: case 213610033: case 213610043: case 214610053: case 216610063:
+            case 217610073: case 217610083: case 219610093: case 220610103: case 221610113:
+            case 221610123: case 222610133: case 223610143: case 223610353: case 223610373:
+            case 224610153: case 225610163: case 227610173: case 228610183: case 229610193:
+            case 230610203: case 236610313: case 236610343: case 237610323: case 239610213:
+            case 242610393: case 245610333: case 246610403: case 250610363: return ActionCue.Revive;
+            case 102900: case 102910: case 102930: case 102940: return ActionCue.Lightning;
+            case 102920: case 102950: return ActionCue.LightningEnd;
+        }
+        // The weapon bank may be present in the reported animation ID.
+        if (clip / 1000000 == 50) clip %= 1000000;
+        switch (clip) {
+            case 122900: case 122901: case 122910: case 122911:
+            case 132900: case 132901: case 132910: case 132911: return ActionCue.Lightning;
+            case 308900: case 308901: case 308910: case 308911: return ActionCue.LightningEnd;
+        }
+        return ActionCue.None;
+    }
+    internal ActionCue Motion(long clip, long now)
+    {
+        ActionCue cue = AnimationCue(clip);
+        bool revivalEdge = cue == ActionCue.Revive && !reviving;
+        if (clip >= 0) reviving = cue == ActionCue.Revive;
+        // Switching away and back can expose the same revival animation twice.
+        if (revivalEdge && (owner != lastReviveOwner || now - lastRevive > 1800)) {
+            lastRevive = now;
+            lastReviveOwner = owner;
+            if (lastCharge >= 0) { Send(ActionCue.LightningEnd); lastCharge = -1; }
+            return cue;
+        }
+        if (cue == ActionCue.Lightning) {
+            bool start = lastCharge < 0;
+            lastCharge = now;
+            return start ? cue : ActionCue.None;
+        }
+        if (lastCharge >= 0 && (cue == ActionCue.LightningEnd || now - lastCharge >= 100)) {
+            lastCharge = -1;
+            return ActionCue.LightningEnd;
+        }
+        return ActionCue.None;
+    }
+    void ResetLoot()
+    {
+        balance = heldSince = lootUntil = lootMissingSince = -1;
+        lastCoin = -1000;
+    }
+    internal ActionCue Loot(long current, bool held, long clip, long now)
+    {
+        if (clip >= 250200 && clip <= 250211) {
+            ResetLoot();
+            return ActionCue.None;
+        }
+        if (lootMissingSince >= 0 && now - lootMissingSince > ReadGraceMs) ResetLoot();
+        if (current < 0 || current > int.MaxValue || clip < 0) {
+            if (lootMissingSince < 0) lootMissingSince = now;
+            if (!held) heldSince = -1;
+            return ActionCue.None;
+        }
+        lootMissingSince = -1;
+        if (held) {
+            if (heldSince < 0) heldSince = now;
+            if (now - heldSince >= 200) lootUntil = now + 180;
+        } else heldSince = -1;
+        bool gained = balance >= 0 && current > balance && now <= lootUntil;
+        balance = current;
+        if (!gained) return ActionCue.None;
+        bool cluster = now - lastCoin <= 320;
+        lastCoin = now;
+        return cluster ? ActionCue.Coins : ActionCue.Coin;
+    }
+    public void SampleWorld(long clip, long sen, bool held, long now)
+    {
+        Send(Motion(clip, now));
+        Send(Loot(sen, held, clip, now));
+    }
+    static bool IsGourdUse(long clip)
+    {
+        // Standing, crouching, swimming and diving, including repeat drinks.
+        return clip == 250000 || clip == 250001 || clip == 250010 || clip == 250011 ||
+            clip == 250030 || clip == 250031 || clip == 250040 || clip == 250041;
+    }
+    internal static bool IsUseClip(long clip)
+    {
+        return IsGourdUse(clip) || (clip >= 250800 && clip <= 251300 && clip % 100 == 0);
+    }
+    static bool IsGourd(int goods)
+    {
+        return goods == 3000 || goods == 3300 || goods == 3310 || goods == 3320;
+    }
+    internal static int BuffResource(long raw, long animation)
+    {
+        if (animation < 250000 || animation >= 260000 || raw < 0x40000000 || raw > 0x4000ffff) return -1;
+        int id = (int)(raw - 0x40000000);
+        if (IsGourd(id)) return IsGourdUse(animation) ? id : -1;
+        if (id == 3450) return animation == 251300 ? id : -1;
+        if (id % 10 != 0 || id < 3350 || id > 3440) return -1;
+        // Spiritfalls use the corresponding sugar animation and spend emblems.
+        int first = id < 3400 ? 3350 : 3400;
+        if (animation != 250800 + (id - first) * 10) return -1;
+        return id < 3400 ? 1000 : id;
+    }
+    void ClearConsumable()
+    {
+        pendingItem = pendingResource = lastCount = -1;
+    }
+    internal int TrackConsumable(long item, long clip, long recentUse, long now)
+    {
+        bool emptyGourd = IsGourd(pendingResource) && item == pendingItem + 1;
+        if (now > pendingUntil || (item != pendingItem && !emptyGourd && item > 0 && item < 0x7fffffff))
+            ClearConsumable();
+
+        // A failed item action takes precedence over a stale entry in the clip ring.
+        bool itemAction = clip >= 250000 && clip < 260000;
+        int resource = BuffResource(item, itemAction ? clip : recentUse);
+        long action = clip % 1000000;
+        if (itemAction && !IsUseClip(clip)) {
+            ClearConsumable();
+        } else if ((resource == 1000 || pendingResource == 1000) && action >= 300000 && action < 500000) {
+            // A cancelled Spiritfall must not count a subsequent tool's emblem cost.
+            ClearConsumable();
+        } else if (resource >= 0) {
+            if (item != pendingItem) lastCount = -1;
+            pendingItem = (int)item;
+            pendingResource = resource;
+            pendingUntil = now + 1700;
+        }
+        return pendingResource;
+    }
+    internal ActionCue Spent(int count, long now)
+    {
+        if (pendingResource < 0 || count < 0) return ActionCue.None;
+        bool used = count < lastCount && now - lastCountTime <= ReadGraceMs;
+        lastCount = count;
+        lastCountTime = now;
+        if (!used) return ActionCue.None;
+        if (IsGourd(pendingResource)) return ActionCue.Gourd;
+        return pendingResource == 3450 ? ActionCue.Confetti : ActionCue.Buff;
+    }
+    public void SampleBuff(Equipment equipment, long player, long wolf, long animation, long recentUse, long now)
+    {
+        if (wolf <= 0 || player <= 0) return;
+        int resource = TrackConsumable(equipment.UsingItem(wolf), animation, recentUse, now);
+        if (resource < 0) return;
+        int count = equipment.ResourceCount(player, resource);
+        ActionCue cue = Spent(count, now);
+        if (cue != ActionCue.None) {
+            Send(cue);
+            SekiroDualSense.Log("Item haptic requested: goods=" + (pendingItem & 0xffff) + ", remaining=" + count);
+        }
+    }
+    public void Dispose()
+    {
+        foreach (var signal in signals) if (signal != null) signal.Dispose();
+    }
+}
 
 static class Prosthetics
 {
@@ -133,12 +373,13 @@ sealed class MovementFeedback : IDisposable
 
 sealed class GrapplePulse
 {
-    long until;
+    long until, readyUntil;
     bool launching;
     public HookEffect Update(long animation, long now, bool ready)
     {
         if (animation == 202000 || animation == 202100)
         {
+            readyUntil = 0;
             if (!launching) until = now + 220;
             launching = true;
             return now < until ? HookEffect.Launch : HookEffect.Off;
@@ -146,7 +387,52 @@ sealed class GrapplePulse
         launching = false;
         if (animation == 202012 || animation == 202110 || animation == 202112)
             return HookEffect.Catch;
-        return ready ? HookEffect.Ready : HookEffect.Off;
+        // Bridge one missed green-marker scan, but never carry it across a focus change.
+        if (ready) readyUntil = now + 100;
+        return now < readyUntil ? HookEffect.Ready : HookEffect.Off;
+    }
+}
+
+sealed class ToolResistance
+{
+    int profile;
+    long lastValid;
+    internal int Update(long item, long now)
+    {
+        if (item >= 0) {
+            profile = Prosthetics.Profile(item);
+            lastValid = now;
+        } else if (now - lastValid > 100) profile = 0;
+        return profile;
+    }
+}
+
+// Trigger health is independent of the four-channel audio output.
+sealed class TriggerStatus : IDisposable
+{
+    readonly MemoryMappedFile file;
+    readonly MemoryMappedViewAccessor view;
+    long next;
+    public TriggerStatus(int pid)
+    {
+        try {
+            file = MemoryMappedFile.CreateOrOpen(@"Local\SekiroDualSense-Triggers-" + pid, 12);
+            view = file.CreateViewAccessor(0, 12);
+        } catch (IOException e) { SekiroDualSense.Log("Trigger status: " + e.Message); }
+        catch (UnauthorizedAccessException e) { SekiroDualSense.Log("Trigger status: " + e.Message); }
+    }
+    public void Publish(long now, bool connected, bool active, int profile, HookEffect pull)
+    {
+        if (view == null || now < next) return;
+        next = now + 200;
+        view.Write(4, !connected ? -1 : (!active ? -2 : profile));
+        view.Write(8, (int)pull);
+        view.Write(0, Environment.TickCount);
+    }
+    public void Dispose()
+    {
+        if (view != null) view.Dispose();
+        if (file != null) file.Dispose();
     }
 }
 
@@ -169,11 +455,34 @@ sealed class Trigger : IDisposable
     [DllImport("SDL3")] static extern void SDL_hid_free_enumeration(IntPtr list);
     [DllImport("SDL3")] static extern IntPtr SDL_hid_open_path(IntPtr path);
     [DllImport("SDL3")] static extern int SDL_hid_write(IntPtr device, byte[] data, UIntPtr size);
+    [DllImport("SDL3")] static extern int SDL_hid_read_timeout(IntPtr device, [Out] byte[] data, UIntPtr size, int milliseconds);
+    [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+    readonly byte[] input = new byte[64];
+    long lastSquare = -1000;
+    public bool PickupHeld(long now)
+    {
+        for (int i = 0; device != IntPtr.Zero && i < 64; ++i) {
+            int n = SDL_hid_read_timeout(device, input, (UIntPtr)input.Length, 0);
+            if (n <= 0) { if (n < 0) lastSquare = -1000; break; }
+            if (n > 8 && input[0] == 1) lastSquare = (input[8] & 0x10) != 0 ? now : -1000;
+        }
+        return (device != IntPtr.Zero && now - lastSquare < 150) || GetAsyncKeyState(0x45) < 0;
+    }
     [DllImport("SDL3")] static extern int SDL_hid_close(IntPtr device);
     IntPtr device;
     int applied = -1;
     HookEffect appliedPull;
-    readonly Stopwatch retry = new Stopwatch();
+    readonly Stopwatch clock = Stopwatch.StartNew();
+    long nextConnect, nextRefresh;
+    int failedOpens;
+    public bool Connected { get { return device != IntPtr.Zero && applied >= 0; } }
+
+    internal static int RetryDelay(int failures)
+    {
+        if (failures <= 0) return 125;
+        if (failures == 1) return 250;
+        return failures == 2 ? 500 : 1000;
+    }
 
     public Trigger()
     {
@@ -231,16 +540,21 @@ sealed class Trigger : IDisposable
     }
     public void Apply(int profile, HookEffect pull = HookEffect.Off)
     {
+        long now = clock.ElapsedMilliseconds;
         if (device == IntPtr.Zero)
         {
-            if (retry.IsRunning && retry.ElapsedMilliseconds < 1500) return;
-            retry.Restart();
-            if (!Connect()) return;
+            if (now < nextConnect) return;
+            if (!Connect()) {
+                if (failedOpens == 0) SekiroDualSense.Log("Waiting for USB DualSense");
+                nextConnect = now + RetryDelay(++failedOpens);
+                return;
+            }
+            failedOpens = 0;
             SekiroDualSense.Log("USB DualSense connected");
         }
         // Steam Input may refresh its own output reports while the pad is in use.
-        int refresh = profile != 0 || pull != HookEffect.Off ? 25 : 1000;
-        if (profile == applied && appliedPull == pull && retry.ElapsedMilliseconds < refresh) return;
+        int refresh = profile != 0 || pull != HookEffect.Off ? 25 : 500;
+        if (profile == applied && appliedPull == pull && now < nextRefresh) return;
         byte[] report = Report(profile, pull);
         if (SDL_hid_write(device, report, (UIntPtr)report.Length) >= report.Length)
         {
@@ -248,7 +562,7 @@ sealed class Trigger : IDisposable
                 SekiroDualSense.Log("USB report accepted: R2=" + profile + ", L2=" + pull);
             applied = profile;
             appliedPull = pull;
-            retry.Restart();
+            nextRefresh = now + refresh;
         }
         else
         {
@@ -256,7 +570,8 @@ sealed class Trigger : IDisposable
             SDL_hid_close(device);
             device = IntPtr.Zero;
             applied = -1;
-            retry.Restart();
+            lastSquare = -1000;
+            nextConnect = clock.ElapsedMilliseconds + RetryDelay(0);
         }
     }
     public void Dispose()
@@ -273,7 +588,7 @@ static class SekiroDualSense
     static readonly string LogPath = Path.Combine(Path.GetTempPath(), "sekiro-dualsense.log");
     internal static void Log(string message)
     {
-        try { File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff ") + message + Environment.NewLine); }
+        try { File.AppendAllText(LogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff ") + message + Environment.NewLine); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
@@ -297,27 +612,35 @@ static class SekiroDualSense
                 using (var output = new Trigger())
                 using (var equipment = new Equipment(game))
                 using (var marker = new GrappleMarker())
-                using (var movement = new MovementFeedback(pid)) Follow(game, equipment, output, marker, movement);
+                using (var movement = new MovementFeedback(pid))
+                using (var actions = new PlayerFeedback(pid))
+                using (var status = new TriggerStatus(pid)) Follow(game, equipment, output, marker, movement, actions, status);
             }
         }
         return 0;
     }
-    static void Follow(Process game, Equipment equipment, Trigger output, GrappleMarker marker, MovementFeedback movement)
+    static void Follow(Process game, Equipment equipment, Trigger output, GrappleMarker marker, MovementFeedback movement, PlayerFeedback actions, TriggerStatus status)
     {
         long owner = -1;
         var clock = Stopwatch.StartNew();
         var grapple = new GrapplePulse();
+        var resistance = new ToolResistance();
         bool? previousActive = null;
         long previousItem = -1;
         while (!game.HasExited)
         {
             long player;
             long item = equipment.Current(out player);
-            if (player != owner) { owner = player; grapple = new GrapplePulse(); }
             int foreground;
             IntPtr window = GetForegroundWindow();
             GetWindowThreadProcessId(window, out foreground);
             bool active = foreground == equipment.Pid;
+            if (player != owner || active != previousActive) {
+                owner = player;
+                grapple = new GrapplePulse();
+                resistance = new ToolResistance();
+                actions.SetOwner(-1);
+            }
             if (active != previousActive)
             {
                 Log(active ? "Game gained focus" : "Game lost focus");
@@ -325,14 +648,20 @@ static class SekiroDualSense
             }
             if (item != previousItem) Log("Equipped param: " + item);
             previousItem = item;
-            int profile = active ? Prosthetics.Profile(item) : 0;
             long now = clock.ElapsedMilliseconds;
             bool playing = active && player > 0;
+            int profile = playing ? resistance.Update(item, now) : 0;
             bool ready = marker.Visible(playing ? window : IntPtr.Zero, now);
-            long animation = playing ? equipment.Animation() : -1;
+            long recentUse = -1;
+            long animation = playing ? equipment.Animation(out recentUse) : -1;
             movement.Update(animation, now);
             HookEffect pull = grapple.Update(animation, now, ready);
             output.Apply(profile, pull);
+            status.Publish(now, output.Connected, active, profile, pull);
+            long wolf = playing ? equipment.Wolf() : -1;
+            actions.SetOwner(wolf);
+            if (wolf > 0) actions.SampleWorld(animation, equipment.Sen(player), output.PickupHeld(now), now);
+            actions.SampleBuff(equipment, player, wolf, animation, recentUse, now);
             Thread.Sleep(25);
         }
     }

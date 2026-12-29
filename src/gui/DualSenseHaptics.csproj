@@ -8,11 +8,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>DualSenseSfxHaptics</AssemblyName>
     <Product>DualSense 音效触觉</Product>
-    <Version>0.3.6</Version>
+    <Version>0.3.9</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="..\..\build\Release\SekiroPreview.dll" Link="SekiroPreview.dll" Condition="Exists('..\..\build\Release\SekiroPreview.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
 

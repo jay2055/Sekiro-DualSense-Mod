@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace DualSenseSfxHaptics
@@ -25,12 +26,22 @@ namespace DualSenseSfxHaptics
             using (var file = File.OpenRead(path))
                 return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
         }
-        static void CopyAtomic(string source, string destination)
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool MoveFileEx(string from, string to, uint flags);
+
+        static void CopyAtomic(string source, string destination, bool usePackageMetadata = false)
         {
             string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 File.Copy(source, temp);
-                if (File.Exists(destination)) File.Replace(temp, destination, null);
+                // File.Replace merges streams from the previous executable. A same-directory
+                // rename preserves the package's own streams, including its origin metadata.
+                if (usePackageMetadata) {
+                    const uint replaceExisting = 1;
+                    if (!MoveFileEx(temp, destination, replaceExisting))
+                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+                else if (File.Exists(destination)) File.Replace(temp, destination, null);
                 else File.Move(temp, destination);
             } finally { if (File.Exists(temp)) File.Delete(temp); }
         }
@@ -60,7 +71,7 @@ namespace DualSenseSfxHaptics
             if (backup == "") CopyAtomic(active, original);
             // Keep the old receipt until both replacements succeed. Retrying the same package
             // accepts both the previous hash and the new hash after an interrupted update.
-            if (sidecar != newExe) CopyAtomic(exe, helper);
+            CopyAtomic(exe, helper, true);
             if (current != newDll) CopyAtomic(dll, active);
             string tmp = Path.GetTempFileName();
             try {

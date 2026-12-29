@@ -4,7 +4,7 @@ Adaptive triggers, footstep feedback, and combat audio haptics for *Sekiro: Shad
 
 This version was developed and tested by jay2055, building on Sonny-lyc's DualSense audio-haptics tool and wanshuai12138's per-channel audio haptics engine.
 
-[Download the latest release (v0.3.6)](https://github.com/jay2055/Sekiro-DualSense-Mod/releases/latest) · [中文](README.md)
+[Download the latest release (v0.3.9)](https://github.com/jay2055/Sekiro-DualSense-Mod/releases/latest) · [中文](README.md)
 
 ## What's new in this project
 
@@ -16,6 +16,13 @@ On top of the upstream audio-haptics project, jay2055 added and tested the follo
 - **One-click install and restore** — deploy to the game folder through the installer, or restore the original files at any time.
 
 See the credits below for the upstream haptics engine and third-party components.
+
+## Changes in v0.3.9
+
+- The helper retries after an unexpected exit and reconnects after USB interruptions. The device tab shows grip and trigger status separately. If the helper has not started, use **连接扳机** to start it manually.
+- Gourds, sugars, Spiritfalls, Divine Confetti, resurrection, lightning and collecting sen now have distinct feedback. Attack haptics are unchanged.
+- Use **震动设置** to preview effects and adjust six intensity levels. Combat priority briefly reduces footstep and coin feedback during combat.
+- To upgrade, exit the game, extract the entire archive, then select **安装与设备** and **修复 / 更新**. Keep SekiroPreview.dll beside the installer.
 
 ## Controller feedback
 
@@ -56,7 +63,7 @@ On Windows x64, install the Visual Studio 2022 C++ Build Tools (x64 C++, MASM, W
 .\build-mod.ps1
 ```
 
-The packaging script compiles the FMOD proxy, the trigger background program, and the control panel, and outputs `dist/SekiroDualSense-v0.3.6-win-x64.zip`. Regression checks can use your own game's original audio engine and a known upstream proxy as read-only samples; tests build a mock game folder in a temporary directory.
+The packaging script compiles the FMOD proxy, the trigger background program, and the control panel, and outputs `dist/SekiroDualSense-v0.3.9-win-x64.zip`. Regression checks can use your own game's original audio engine and a known upstream proxy as read-only samples; tests build a mock game folder in a temporary directory.
 
 ```
 .\tests\verify-mod.ps1 -OriginalEngine 'E:\SteamLibrary\steamapps\common\Sekiro\fmodex64_orig.dll'

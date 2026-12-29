@@ -79,7 +79,7 @@ public:
                 case StepSurface::wood: frames = 1632; hz = 124; level = 0.39f; break;
                 case StepSurface::snow: frames = 1920; hz = 96; level = 0.31f; break;
                 case StepSurface::takeoff: frames = 2304; hz = 104; level = 0.37f; break;
-                case StepSurface::stomp: frames = 5376; hz = 92; level = 1.25f; break;
+                case StepSurface::stomp: frames = 6720; hz = 92; level = 1.25f; break;
                 case StepSurface::landing: frames = 3840; hz = 73; level = 0.54f; break;
                 case StepSurface::wall: frames = 2976; hz = 158; level = 0.79f; break;
                 default: break;
@@ -89,11 +89,26 @@ public:
             const uint64_t until = end < finish ? end : finish;
             for (uint64_t t = from; t < until; ++t) {
                 float age = static_cast<float>(t - step.start);
+                float length = static_cast<float>(frames), pitch = hz, amplitude = level;
+                if (step.surface == StepSurface::stomp) {
+                    length = 2880;
+                    if (age >= 3552) {
+                        age -= 3552;
+                        length = 3168;
+                        pitch = 136 + 18 * age / length;
+                        amplitude = 0.55f;
+                    } else if (age >= length) continue;
+                }
                 float attack = age < 48 ? age / 48 : 1.0f;
-                float tail = 1.0f - age / frames;
-                float phase = age * hz * (6.2831853f / 48000.0f);
-                float value = 3.2f * step.gain * level * attack * tail * tail *
+                float tail = 1.0f - age / length;
+                float phase = age * pitch * (6.2831853f / 48000.0f);
+                float value = 3.2f * step.gain * amplitude * attack * tail * tail *
                     (sinf(phase) + 0.25f * tail * sinf(2.0f * phase));
+                // Round off just the impact peaks below 0.62, leaving room for 1.6x output gain.
+                if (step.surface == StepSurface::stomp && t - step.start < 2880) {
+                    float excess = fabsf(value) - 0.49f;
+                    if (excess > 0) value = copysignf(0.49f + excess / (1 + excess / 0.13f), value);
+                }
                 bool foot = step.surface <= StepSurface::snow;
                 left[t - now] += value * (foot && !step.left ? 0.14f : 1.0f);
                 right[t - now] += value * (foot && step.left ? 0.14f : 1.0f);

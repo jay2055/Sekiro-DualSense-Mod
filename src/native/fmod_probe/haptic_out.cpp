@@ -16,19 +16,26 @@
 #include <stdio.h>
 #include <string.h>
 #include "haptic_out.h"
+#ifdef HAPTIC_PREVIEW
+#include "feedback_panel.h"
+#endif
 
 static const PROPERTYKEY PK_DevFmt = { {0xf19f064d,0x082c,0x4e27,{0xbc,0x73,0x68,0x82,0xa1,0xbb,0x8e,0x4c}}, 0 };
 static const double PI = 3.14159265358979;
 
-static volatile bool g_started = false;
 static const float HAP_GAIN  = 1.6f;     // 输出端只做温和放大，主要手感由 DLL 内的触觉整形决定
 static const float HAP_LP_HZ = 1200.0f;  // 保留更多瞬态纹理，减少低频拖尾感；0=不低通
 
+#ifdef HAPTIC_PREVIEW
+static void hlog(const char*, ...) {}
+#else
+static volatile bool g_started = false;
 static FILE* g_hlog = nullptr;
 static void hlog(const char* fmt, ...) {
     if (!g_hlog) return; va_list a; va_start(a, fmt); vfprintf(g_hlog, fmt, a); va_end(a);
     fputc('\n', g_hlog); fflush(g_hlog);
 }
+#endif
 
 // 读输出目标配置：默认 "DualSense"
 static void get_target(char* out, int cap) {
@@ -90,7 +97,11 @@ struct AudioSession {
     }
 };
 
+#ifdef HAPTIC_PREVIEW
+static DWORD render_session(IMMDeviceEnumerator* en, FeedbackPreview& preview) {
+#else
 static DWORD render_session(IMMDeviceEnumerator* en) {
+#endif
     AudioSession session;
     bool isCable = false;
     auto& dev = session.dev;
@@ -107,6 +118,17 @@ static DWORD render_session(IMMDeviceEnumerator* en) {
     if (df.vt==VT_BLOB && df.blob.cbSize>=sizeof(WAVEFORMATEX)) devCh = ((WAVEFORMATEX*)df.blob.pBlobData)->nChannels;
 
     bool exclusive = (devCh >= 4) && !isCable;   // DualSense 走独占；CABLE 走共享
+#ifdef HAPTIC_PREVIEW
+    if (!exclusive || devCh != 4) return 1;
+    const auto* deviceFormat = reinterpret_cast<const WAVEFORMATEX*>(df.blob.pBlobData);
+    if (deviceFormat->nSamplesPerSec != 48000 || deviceFormat->wBitsPerSample != 16 ||
+        deviceFormat->nBlockAlign != 8) return 1;
+    PROPVARIANT name{};
+    bool dualSense = SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &name)) &&
+        name.vt == VT_LPWSTR && name.pwszVal && wcsstr(name.pwszVal, L"DualSense");
+    PropVariantClear(&name);
+    if (!dualSense) return 1;
+#endif
     auto& pfmt = session.format;
     bool isFloat = false;
     HRESULT hr;
@@ -142,19 +164,33 @@ static DWORD render_session(IMMDeviceEnumerator* en) {
     std::vector<float> hapL(bufFrames), hapR(bufFrames);
     BYTE* p=nullptr; if (SUCCEEDED(rc->GetBuffer(bufFrames,&p))) rc->ReleaseBuffer(bufFrames, AUDCLNT_BUFFERFLAGS_SILENT);
     if (FAILED(ac->Start())) return 1;
+#ifndef HAPTIC_PREVIEW
+    haptic_session_ready();
+#endif
     DWORD taskIdx=0; HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio",&taskIdx);
     hlog("started: exclusive=%d CH=%d bits=%d float=%d bufFrames=%u", (int)exclusive, CH, BITS, (int)isFloat, bufFrames);
 
     float lpK = (HAP_LP_HZ>0) ? (1.0f - expf(-2.0f*(float)PI*HAP_LP_HZ/pfmt->nSamplesPerSec)) : 1.0f;
     float lpL = 0, lpR = 0;
 
+#ifdef HAPTIC_PREVIEW
+    int silentBuffers = 0;
+    while (silentBuffers < 2) {
+#else
     while (g_started) {
+#endif
         if (WaitForSingleObject(evt, 2000) != WAIT_OBJECT_0) break;
         UINT32 pad=0;
         if (!exclusive && (FAILED(ac->GetCurrentPadding(&pad)) || pad > bufFrames)) break;
         UINT32 avail = bufFrames - pad; if (!avail) continue;
         if (FAILED(rc->GetBuffer(avail,&p))) break;
+#ifdef HAPTIC_PREVIEW
+        memset(hapL.data(), 0, sizeof(float) * avail);
+        memset(hapR.data(), 0, sizeof(float) * avail);
+        bool got = preview.mix(hapL.data(), hapR.data(), (int)avail);
+#else
         int got = haptic_pull_audio(hapL.data(), hapR.data(), (int)avail);
+#endif
         for (UINT32 i=0;i<avail;i++) {
             float xL = got ? hapL[i] : 0.0f;
             float xR = got ? hapR[i] : 0.0f;
@@ -171,16 +207,55 @@ static DWORD render_session(IMMDeviceEnumerator* en) {
             }
         }
         if (FAILED(rc->ReleaseBuffer(avail, 0))) break;
+#ifdef HAPTIC_PREVIEW
+        if (!got) ++silentBuffers;
+#endif
     }
+#ifndef HAPTIC_PREVIEW
+    haptic_session_lost();
+#endif
     ac->Stop(); if (mm) AvRevertMmThreadCharacteristics(mm);
+#ifdef HAPTIC_PREVIEW
+    return silentBuffers == 2 ? 0 : 1;
+#else
     return 0;
+#endif
 }
 
+#ifdef HAPTIC_PREVIEW
+extern "C" __declspec(dllexport) int PlayPreview(int cue, int percent) {
+    if (cue < 0 || cue == LightningEnd || cue > 9 || percent < 0 || percent > 100) return 2;
+    if (!percent) return 0;
+    HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE) return 1;
+    int result = 1;
+    IMMDeviceEnumerator* en = nullptr;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+            __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&en)))) {
+        try {
+            FeedbackPreview preview;
+            preview.start(cue, percent / 100.0f);
+            result = render_session(en, preview);
+        } catch (...) {
+            // Never propagate a native allocation failure across the P/Invoke boundary.
+            result = 1;
+        }
+        en->Release();
+    }
+    if (SUCCEEDED(apartment)) CoUninitialize();
+    return result;
+}
+#else
 static DWORD WINAPI render_thread(LPVOID) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     IMMDeviceEnumerator* en = nullptr;
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en))) {
-        while (g_started) { render_session(en); Sleep(1500); }
+        unsigned retryMs = 250;
+        while (g_started) {
+            if (render_session(en) == 0) retryMs = 250;
+            Sleep(retryMs);
+            if (retryMs < 1000) retryMs *= 2;
+        }
         en->Release();
     }
     CoUninitialize();
@@ -195,3 +270,4 @@ extern "C" void haptic_out_start() {
     HANDLE thread = CreateThread(nullptr, 0, render_thread, nullptr, 0, nullptr);
     if (thread) CloseHandle(thread);
 }
+#endif

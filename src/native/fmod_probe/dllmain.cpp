@@ -31,7 +31,7 @@
 #include <cstdarg>
 #include <cmath>
 #include <cstdlib>
-#include "footsteps.h"
+#include "feedback_panel.h"
 #include <share.h>   // _fsopen / _SH_DENYWR：日志用共享读打开，游戏运行时外部也能读
 
 // --- FMOD 不透明类型，避免引入 FMOD 头文件 ---
@@ -263,6 +263,51 @@ static char g_seenPath[MAX_PATH] = "";
 static char g_dumpDir[MAX_PATH] = "";
 static std::mutex g_cfgLock;
 static HapticConfig g_cfg;
+// One aligned 64-bit settings update, a one-shot preview request and output status.
+// The mapping belongs to this process and lives as long as its audio callbacks.
+struct LivePanel {
+    LONG64 profile;
+    LONG request;
+    LONG ready;
+};
+static_assert(sizeof(LivePanel) == 16);
+static LivePanel g_localPanel{};
+static LivePanel* g_panel = &g_localPanel;
+static HANDLE g_panelFile = nullptr;
+static std::atomic<ULONGLONG> g_lastCombat{0};
+
+static FeedbackProfile current_profile() {
+    return {static_cast<uint64_t>(InterlockedCompareExchange64(&g_panel->profile, 0, 0))};
+}
+
+static void initialize_panel() {
+    std::wstring name = L"Local\\SekiroDualSense-Panel-v1-" + std::to_wstring(GetCurrentProcessId());
+    // The section's name is removed when its last handle closes, even with a mapped view.
+    g_panelFile = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LivePanel), name.c_str());
+    if (g_panelFile) {
+        auto view = static_cast<LivePanel*>(MapViewOfFile(g_panelFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LivePanel)));
+        if (view) g_panel = view;
+        else {
+            CloseHandle(g_panelFile);
+            g_panelFile = nullptr;
+        }
+    }
+    constexpr auto path = L"Software\\SekiroDualSense\\Items";
+    uint64_t packed = 0;
+    DWORD size = sizeof(packed);
+    if (RegGetValueW(HKEY_CURRENT_USER, path, L"ProfileV1", RRF_RT_REG_QWORD, nullptr, &packed, &size) != ERROR_SUCCESS) {
+        // Import the 0.3.7 panel and the existing footstep slider without rewriting either.
+        const wchar_t* keys[] = {L"Gourd", L"Buff", L"Revive", L"Lightning", L"Sen"};
+        packed = (1ULL << 48) | (uint64_t(lroundf(g_cfg.footstepGain * 100)) << 40);
+        for (unsigned i = 0; i < 5; ++i) {
+            DWORD value = 0, bytes = sizeof(value);
+            if (RegGetValueW(HKEY_CURRENT_USER, path, keys[i], RRF_RT_REG_DWORD,
+                    nullptr, &value, &bytes) != ERROR_SUCCESS || value > 100) value = 100;
+            packed |= uint64_t(value) << (8 * i);
+        }
+    }
+    InterlockedExchange64(&g_panel->profile, static_cast<LONG64>(packed));
+}
 static std::once_flag g_cfgOnce;
 static std::mutex g_seenLock;
 static std::unordered_set<std::string> g_seenKeys;
@@ -420,6 +465,7 @@ static void load_config_once() {
             std::lock_guard<std::mutex> lock(g_cfgLock);
             g_cfg = cfg;
         }
+        if (cfg.enabled) initialize_panel();
         logf("CFG: loaded %s enabled=%d defaultGain=%.2f dump=%d effects=%zu",
              g_cfgPath, cfg.enabled ? 1 : 0, cfg.defaultGain, cfg.dumpEnabled ? 1 : 0, cfg.effects.size());
     });
@@ -446,7 +492,7 @@ static HapticDecision decide_haptic(int idx, const std::string& bank, bool bankA
         if (rule.hasDump && rule.dump) dump = true;
     }
     if (footstep) {
-        gain *= g_cfg.footstepGain;
+        gain *= current_profile().level(FeedbackProfile::Movement);
         enabled = enabled && gain > 0.0f;
     }
     d.enabled = enabled;
@@ -805,13 +851,36 @@ static std::atomic<unsigned> g_starveSamples{0}; // 单个采样点没读到数�
 static std::atomic<unsigned> g_pullCalls{0};
 static Footsteps g_steps; // protected by g_ringLock
 static HANDLE g_movementEvents[4]{};
-static float g_movementGain = 0.0f;
+static HANDLE g_actionEvents[ActionCount]{};
+static ActionFeedback g_actions;
+static FeedbackPreview g_preview;
 
-static void poll_movement(Footsteps& steps) {
+extern "C" void haptic_session_lost() {
+    InterlockedExchange(&g_panel->ready, 0);
+}
+
+extern "C" void haptic_session_ready() {
+    std::lock_guard<std::mutex> lock(g_ringLock);
+    // A disconnected device can leave both pending events and half-played voices.
+    for (HANDLE event : g_movementEvents) if (event) ResetEvent(event);
+    for (HANDLE event : g_actionEvents) if (event) ResetEvent(event);
+    g_steps = {};
+    g_actions = {};
+    g_preview = {};
+    g_lastCombat.store(0, std::memory_order_relaxed);
+    g_gate.store(0, std::memory_order_relaxed);
+    const unsigned wr = g_wr.load(std::memory_order_relaxed);
+    clear_mix_range(g_rd.load(std::memory_order_relaxed), wr);
+    g_rd.store(wr, std::memory_order_relaxed);
+    InterlockedExchange(&g_panel->request, 0);
+    InterlockedExchange(&g_panel->ready, 1);
+}
+
+static void poll_movement(Footsteps& steps, float gain) {
     constexpr StepSurface types[] = {StepSurface::takeoff, StepSurface::stomp, StepSurface::landing, StepSurface::wall};
     for (unsigned i = 0; i < 4; ++i) {
         if (!g_movementEvents[i] || WaitForSingleObject(g_movementEvents[i], 0) != WAIT_OBJECT_0) continue;
-        steps.submit(types[i], g_movementGain);
+        steps.submit(types[i], gain);
     }
 }
 
@@ -826,8 +895,20 @@ extern "C" int haptic_pull_audio(float* outL, float* outR, int n) {
         std::lock_guard<std::mutex> lock(g_ringLock);
         memset(outL, 0, sizeof(float) * n);
         memset(outR, 0, sizeof(float) * n);
-        poll_movement(g_steps);
+        const FeedbackProfile profile = current_profile();
+        poll_movement(g_steps, profile.level(FeedbackProfile::Movement) * g_cfg.defaultGain);
         got = g_steps.mix(outL, outR, n) ? 1 : 0;
+        for (unsigned i = 0; i < ActionCount; ++i) {
+            if (!g_actionEvents[i] || WaitForSingleObject(g_actionEvents[i], 0) != WAIT_OBJECT_0) continue;
+            float gain = profile.cueGain(i) * g_cfg.defaultGain;
+            if (i == Coin || i == Coins)
+                gain *= profile.ambientGain(GetTickCount64(), g_lastCombat.load(std::memory_order_relaxed));
+            g_actions.start(i, gain);
+        }
+        if (g_actions.mix(outL, outR, n)) got = 1;
+        LONG request = InterlockedExchange(&g_panel->request, 0);
+        if (request >= 1 && request <= 10) g_preview.start(request - 1, profile.cueGain(request - 1));
+        if (g_preview.mix(outL, outR, n)) got = 1;
         unsigned wr = g_wr.load(std::memory_order_acquire);
         unsigned rd = g_rd.load(std::memory_order_relaxed);
         avail = wr - rd;
@@ -1240,7 +1321,8 @@ static FMOD_RESULT channel_tap_read(FMOD_DSP_STATE_* state, float* in, float* ou
                 it->second.hapticDone = true;
                 it->second.haptic = false;
                 std::lock_guard<std::mutex> ringLock(g_ringLock);
-                g_steps.submit(surface, ctx.gain);
+                float scale = current_profile().ambientGain(GetTickCount64(), g_lastCombat.load(std::memory_order_relaxed));
+                g_steps.submit(surface, ctx.gain * scale);
             }
             return 0;
         }
@@ -1476,17 +1558,21 @@ extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, 
     static std::once_flag movementOnce;
     std::call_once(movementOnce, [] {
         load_config_once();
-        if (g_cfg.enabled && g_cfg.footstepGain > 0.0f) {
-            g_movementGain = g_cfg.footstepGain * g_cfg.defaultGain;
+        if (g_cfg.enabled) {
             for (unsigned i = 0; i < 4; ++i) {
                 std::wstring name = L"Local\\SekiroDualSense-Movement-" +
                     std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(i);
                 g_movementEvents[i] = CreateEventW(nullptr, FALSE, FALSE, name.c_str());
             }
+            for (unsigned i = 0; i < ActionCount; ++i) {
+                std::wstring name = L"Local\\SekiroDualSense-Item-" +
+                    std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(i);
+                g_actionEvents[i] = CreateEventW(nullptr, FALSE, FALSE, name.c_str());
+            }
             ensure_haptic();
         }
-        start_trigger_worker();
     });
+    start_trigger_worker();
     std::string bank = lookup_bank(sound);
     char subname[256] = "";
     if (g_getName && sound) {
@@ -1509,6 +1595,8 @@ extern "C" FMOD_RESULT playSound_detour(void* self, int channelid, void* sound, 
     bool pauseForTap = shouldHaptic && channel && g_chSetPaused;
     int playPaused = pauseForTap ? 1 : paused;
     FMOD_RESULT r = g_playSound(self, channelid, sound, playPaused, channel);
+    if (r == 0 && shouldHaptic && combat_cue(subIdx))
+        g_lastCombat.store(GetTickCount64(), std::memory_order_relaxed);
     // 换音代数：不管这次播的声音在不在白名单里，只要成功拿到 channel 就+1。
     // 这样别的 idx 借用同一个 channel 播放时，正在挂着的老 tap 能立刻发现"channel 已经不是我的了"。
     unsigned long long gen = (r == 0 && channel && *channel) ? bump_channel_gen(*channel) : 0;
